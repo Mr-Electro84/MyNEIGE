@@ -72,65 +72,76 @@ Socket vpnSocket(const Adapter &adapter, int type, int protocol) {
 std::vector<uint32_t> resolveVpn(const Adapter &adapter, const std::vector<uint32_t> &servers,
                                  const std::string &host, bool publicNetwork) {
     require(!servers.empty() && servers.size() <= 4, "A reliable VPN DNS server is required");
+    // Deux tentatives UDP rapides (2 s puis 3 s) par serveur pour absorber la perte
+    // d'un paquet unique lors d'une micro-coupure, sans jamais recourir au DNS système.
+    static constexpr DWORD udpTimeouts[2] = {2000, 3000};
     for (auto server : servers) {
-        const char *stage = "BIND";
-        unsigned responseCode = 0;
-        try {
-            auto random = randomHex(2);
-            uint16_t id = static_cast<uint16_t>(std::stoul(random, nullptr, 16));
-            auto query = dnsQuery(host, id);
-            auto socket = vpnSocket(adapter, SOCK_DGRAM, IPPROTO_UDP);
-            auto destination = endpoint(server, 53);
-            stage = "UDP_CONNECT";
-            require(connect(socket.s, reinterpret_cast<sockaddr *>(&destination), sizeof(destination)) == 0,
-                    "DNS UDP connect failed");
-            stage = "UDP_SEND";
-            reportFlow(publicNetwork ? "DNS_PUBLIC" : "DNS", "UDP", socket.s, server, 53);
-            sendAll(socket.s, query.data(), query.size());
-            Bytes packet(65535);
-            stage = "UDP_RECEIVE";
-            int count = recv(socket.s, reinterpret_cast<char *>(packet.data()), static_cast<int>(packet.size()), 0);
-            require(count > 0, "VPN DNS did not answer");
-            packet.resize(count);
-            bool truncated = false;
-            stage = "UDP_PARSE";
-            responseCode = packet.size() >= 4 ? packet[3] & 15 : 0;
-            auto result = dnsParse(packet, id, host, truncated);
-            if (!truncated)
+        for (int udpAttempt = 0; udpAttempt < 2; ++udpAttempt) {
+            const char *stage = "BIND";
+            unsigned responseCode = 0;
+            try {
+                auto random = randomHex(2);
+                uint16_t id = static_cast<uint16_t>(std::stoul(random, nullptr, 16));
+                auto query = dnsQuery(host, id);
+                auto socket = vpnSocket(adapter, SOCK_DGRAM, IPPROTO_UDP);
+                socketTimeout(socket.s, udpTimeouts[udpAttempt]);
+                auto destination = endpoint(server, 53);
+                stage = "UDP_CONNECT";
+                require(connect(socket.s, reinterpret_cast<sockaddr *>(&destination), sizeof(destination)) == 0,
+                        "DNS UDP connect failed");
+                stage = "UDP_SEND";
+                reportFlow(publicNetwork ? "DNS_PUBLIC" : "DNS", "UDP", socket.s, server, 53);
+                sendAll(socket.s, query.data(), query.size());
+                Bytes packet(65535);
+                stage = "UDP_RECEIVE";
+                int count = recv(socket.s, reinterpret_cast<char *>(packet.data()), static_cast<int>(packet.size()), 0);
+                require(count > 0, "VPN DNS did not answer");
+                packet.resize(count);
+                bool truncated = false;
+                stage = "UDP_PARSE";
+                responseCode = packet.size() >= 4 ? packet[3] & 15 : 0;
+                auto result = dnsParse(packet, id, host, truncated);
+                if (!truncated)
+                    return result;
+                stage = "TCP_BIND_CONNECT";
+                auto tcp = vpnSocket(adapter, SOCK_STREAM, IPPROTO_TCP);
+                connectWithin(tcp.s, destination, 5000);
+                reportFlow(publicNetwork ? "DNS_PUBLIC" : "DNS", "TCP", tcp.s, server, 53);
+                unsigned char size[2]{static_cast<unsigned char>(query.size() >> 8),
+                                      static_cast<unsigned char>(query.size() & 255)};
+                stage = "TCP_SEND";
+                sendAll(tcp.s, size, 2);
+                sendAll(tcp.s, query.data(), query.size());
+                stage = "TCP_RECEIVE";
+                recvAll(tcp.s, size, 2);
+                size_t length = (size[0] << 8) | size[1];
+                require(length >= 12, "Short DNS TCP packet");
+                packet.resize(length);
+                recvAll(tcp.s, packet.data(), packet.size());
+                stage = "TCP_PARSE";
+                responseCode = packet.size() >= 4 ? packet[3] & 15 : 0;
+                result = dnsParse(packet, id, host, truncated);
+                require(!truncated, "Truncated DNS TCP answer");
                 return result;
-            stage = "TCP_BIND_CONNECT";
-            auto tcp = vpnSocket(adapter, SOCK_STREAM, IPPROTO_TCP);
-            connectWithin(tcp.s, destination, 5000);
-            reportFlow(publicNetwork ? "DNS_PUBLIC" : "DNS", "TCP", tcp.s, server, 53);
-            unsigned char size[2]{static_cast<unsigned char>(query.size() >> 8),
-                                  static_cast<unsigned char>(query.size() & 255)};
-            stage = "TCP_SEND";
-            sendAll(tcp.s, size, 2);
-            sendAll(tcp.s, query.data(), query.size());
-            stage = "TCP_RECEIVE";
-            recvAll(tcp.s, size, 2);
-            size_t length = (size[0] << 8) | size[1];
-            require(length >= 12, "Short DNS TCP packet");
-            packet.resize(length);
-            recvAll(tcp.s, packet.data(), packet.size());
-            stage = "TCP_PARSE";
-            responseCode = packet.size() >= 4 ? packet[3] & 15 : 0;
-            result = dnsParse(packet, id, host, truncated);
-            require(!truncated, "Truncated DNS TCP answer");
-            return result;
-        } catch (const std::exception &error) {
-            // Generated metadata only; no DNS names, records, management lines or secrets.
-            const int code = WSAGetLastError();
-            const bool parsing = std::string(stage) == "UDP_PARSE" || std::string(stage) == "TCP_PARSE";
-            const char *reason = !parsing ? "TRANSPORT" : responseCode ? "RCODE" :
-                std::string(error.what()) == "No usable IPv4 DNS answer" ? "NO_IPV4" : "INVALID_RESPONSE";
-            std::osyncstream(std::cout) << "DNS_ATTEMPT_FAILED host=" << host << " stage=" << stage
-                << " wsa=" << (parsing ? 0 : code) << " rcode=" << responseCode << " reason=" << reason << std::endl;
-            // These failures contain only constants and numeric OS error codes from our own code.
-            // This scope never consumes management messages or remote text.
-            if (std::string(stage) == "BIND")
-                std::cout << "DNS_BIND_FAILURE " << error.what() << std::endl;
-            // Try only explicitly supplied tunnel DNS, never the system resolver.
+            } catch (const std::exception &error) {
+                // Generated metadata only; no DNS names, records, management lines or secrets.
+                const int code = WSAGetLastError();
+                const std::string stageText(stage);
+                const bool parsing = stageText == "UDP_PARSE" || stageText == "TCP_PARSE";
+                const char *reason = !parsing ? "TRANSPORT" : responseCode ? "RCODE" :
+                    std::string(error.what()) == "No usable IPv4 DNS answer" ? "NO_IPV4" : "INVALID_RESPONSE";
+                std::osyncstream(std::cout) << "DNS_ATTEMPT_FAILED host=" << host << " stage=" << stage
+                    << " wsa=" << (parsing ? 0 : code) << " rcode=" << responseCode << " reason=" << reason << std::endl;
+                // These failures contain only constants and numeric OS error codes from our own code.
+                // This scope never consumes management messages or remote text.
+                if (stageText == "BIND")
+                    std::cout << "DNS_BIND_FAILURE " << error.what() << std::endl;
+                // Réessayer une fois uniquement sur perte/timeout UDP transitoire.
+                if (udpAttempt == 0 && (stageText == "UDP_SEND" || stageText == "UDP_RECEIVE"))
+                    continue;
+                break;
+                // Try only explicitly supplied tunnel DNS, never the system resolver.
+            }
         }
     }
     throw std::runtime_error("All VPN DNS servers failed; no system-DNS fallback was attempted");

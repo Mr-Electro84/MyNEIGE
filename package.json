@@ -29,6 +29,7 @@
     "test:downloads": "electron tests/downloads-electron.cjs",
     "test:mail": "electron tests/mail-sso-electron.cjs",
     "test:session": "electron tests/session-lifecycle-electron.cjs",
+    "test:resilience": "electron tests/resilience-electron.cjs",
     "test:updates": "electron tests/updates-electron.cjs",
     "test:ssh": "electron tests/ssh-electron.cjs",
     "poc:qualify": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qualify-j1.ps1",

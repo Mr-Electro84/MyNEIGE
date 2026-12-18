@@ -6,7 +6,7 @@ const { embeddedNavigationAllowed } = require('./embedded-content-policy');
 const { installNavigation } = require('./navigation');
 const { APP_ICON } = require('./app-icon');
 const { installMailSso } = require('./mail-sso');
-function createProtectedWindow({ BrowserWindow, session, prefiller, owners, show, downloads, ready = () => true, Menu = require('electron').Menu, windowOptions = {}, universityWindow, mailReport, checkUpdates, openSsh,
+function createProtectedWindow({ BrowserWindow, session, prefiller, owners, show, downloads, ready = () => true, Menu = require('electron').Menu, windowOptions = {}, universityWindow, mailReport, checkUpdates, openSsh, onRenderGone,
   openExternal = url => require('electron').shell.openExternal(url) }) {
   // Preserve Chromium's popup options (including its opener), then enforce our
   // session and security preferences. Never replay popup requests with loadURL:
@@ -53,6 +53,22 @@ function createProtectedWindow({ BrowserWindow, session, prefiller, owners, show
       }
     });
   }
+  window.webContents.on('render-process-gone', (_event, details) => {
+    const reason = String(details?.reason || 'crashed');
+    if (reason === 'clean-exit' || window.isDestroyed()) return;
+    onRenderGone?.(reason);
+    if (!show) return;
+    void require('electron').dialog.showMessageBox(window, {
+      type: 'warning', title: 'MyNEIGE',
+      message: 'Cette page universitaire a rencontré un problème inattendu.',
+      detail: 'Votre session VPN reste active. Vous pouvez recharger la page ou fermer cette fenêtre.',
+      buttons: ['Recharger la page', 'Fermer cette fenêtre'], defaultId: 0, cancelId: 1, noLink: true
+    }).then(({ response }) => {
+      if (window.isDestroyed()) return;
+      if (response === 0 && ready()) window.webContents.reload();
+      else if (response === 1) window.close();
+    }).catch(() => {});
+  });
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.setWindowOpenHandler(({ url, postBody }) => {
     const opener = window.webContents.getURL();
@@ -65,7 +81,7 @@ function createProtectedWindow({ BrowserWindow, session, prefiller, owners, show
     // submitting a form. Only a university page may create one.
     if (!ready() || !httpsPage(opener) || !(httpsPage(url) || url === 'about:blank')) return { action: 'deny' };
     return { action: 'allow', createWindow: options => {
-      const popup = createProtectedWindow({ BrowserWindow, session, prefiller, owners, show, downloads, ready, Menu, windowOptions: options, universityWindow, mailReport, openExternal, checkUpdates, openSsh });
+      const popup = createProtectedWindow({ BrowserWindow, session, prefiller, owners, show, downloads, ready, Menu, windowOptions: options, universityWindow, mailReport, openExternal, checkUpdates, openSsh, onRenderGone });
       downloads?.expectNavigation(popup.webContents, httpsPage(url) ? url : opener);
       return popup.webContents;
     } };

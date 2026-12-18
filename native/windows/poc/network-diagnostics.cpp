@@ -9,9 +9,12 @@ static bool numberField(const std::string &value, const std::string &prefix, uns
            std::stoul(number) <= maximum;
 }
 bool safeRelayDiagnostic(const std::string &line) {
-    if (line == "RELAY_CAPACITY limit=16" || line == "RELAY_CAPACITY limit=32" || line == "RELAY_CAPACITY limit=80")
+    if (line == "RELAY_CAPACITY limit=16" || line == "RELAY_CAPACITY limit=32" || line == "RELAY_CAPACITY limit=80" ||
+        line == "RELAY_PUBLIC_PORT_UPDATED")
         return true;
     const auto words = split(line, ' ');
+    if (words.size() == 2 && words[0] == "RELAY_ACCEPT_TRANSIENT" && numberField(words[1], "wsa=", 100000))
+        return true;
     if (words.size() < 4 || line.size() > 420 || words[1].rfind("host=", 0) != 0 || !validHost(words[1].substr(5)))
         return false;
     if (words[0] == "RELAY_REQUEST_FAILED" && words.size() == 4) {

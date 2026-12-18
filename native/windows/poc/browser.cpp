@@ -334,25 +334,44 @@ std::string BrowserPilot::profile() {
         }
     }
 }
-std::pair<std::string, std::string> BrowserPilot::credentials() {
-    send("AUTH_REQUIRED\n");
-    auto until = GetTickCount64() + 300000;
-    while (GetTickCount64() < until) {
+CredentialWaitResult BrowserPilot::waitForCredentials(const SessionLifetime *lifetime, bool sendAuthRequired) {
+    if (sendAuthRequired)
+        send("AUTH_REQUIRED\n");
+    for (;;) {
+        if (lifetime && lifetime->expired(GetTickCount64())) {
+            CredentialWaitResult expired;
+            expired.status = CredentialWaitResult::Status::SessionExpired;
+            return expired;
+        }
+        if (!child.running()) {
+            DWORD code = 1;
+            GetExitCodeProcess(child.process.h, &code);
+            require(code == 0, "Browser closed unexpectedly during authentication");
+            CredentialWaitResult stopped;
+            stopped.status = CredentialWaitResult::Status::UserStopped;
+            return stopped;
+        }
         auto line = poll();
         if (line.empty()) {
-            require(child.running(), "Browser closed during authentication");
             Sleep(15);
             continue;
         }
-        if (line == "UI_STOP")
-            throw std::runtime_error("Cancelled in browser");
+        if (line == "UI_STOP") {
+            CredentialWaitResult stopped;
+            stopped.status = CredentialWaitResult::Status::UserStopped;
+            return stopped;
+        }
+        require(line.rfind("UI_ERROR ", 0) != 0, "Browser reported a fatal error during authentication");
         if (line.rfind("UI_CREDENTIALS ", 0) != 0)
             continue;
         auto fields = split(line, ' ');
         wipe(line);
         require(fields.size() == 3, "Invalid browser authentication frame");
         try {
-            auto result = std::make_pair(decodeCredential(fields[1]), decodeCredential(fields[2]));
+            CredentialWaitResult result;
+            result.status = CredentialWaitResult::Status::Received;
+            result.username = decodeCredential(fields[1]);
+            result.password = decodeCredential(fields[2]);
             for (auto &field : fields)
                 wipe(field);
             return result;
@@ -362,13 +381,40 @@ std::pair<std::string, std::string> BrowserPilot::credentials() {
             throw;
         }
     }
-    throw std::runtime_error("Browser authentication timed out");
+}
+std::pair<std::string, std::string> BrowserPilot::credentials() {
+    auto waited = waitForCredentials(nullptr, true);
+    if (waited.status == CredentialWaitResult::Status::UserStopped)
+        throw std::runtime_error("Cancelled in browser");
+    require(waited.status == CredentialWaitResult::Status::Received, "Browser authentication interrupted");
+    std::pair<std::string, std::string> result;
+    result.first.swap(waited.username);
+    result.second.swap(waited.password);
+    return result;
 }
 void BrowserPilot::ready(Firewall &firewall, uint16_t port, const std::string &token) {
     firewall.allowBrowserProxy(executable.wstring(), port);
     auto frame = "VPN_READY " + std::to_string(port) + " " + token + "\n";
     send(frame);
     wipe(frame);
+}
+void BrowserPilot::reconnected(Firewall &firewall, uint16_t port, const std::string &token) {
+    firewall.allowBrowserProxy(executable.wstring(), port);
+    auto frame = "VPN_RECONNECTED " + std::to_string(port) + " " + token + "\n";
+    send(frame);
+    wipe(frame);
+}
+void BrowserPilot::connectFailed(const std::string &reason) {
+    if (child.running())
+        send("CONNECT_FAILED " + reason + "\n");
+}
+void BrowserPilot::vpnSuspended(const std::string &reason) {
+    if (child.running())
+        send("VPN_SUSPENDED " + reason + "\n");
+}
+void BrowserPilot::fatalError(const std::string &code) {
+    if (child.running())
+        send("FATAL_ERROR " + code + "\n");
 }
 void BrowserPilot::state(const std::string &value) {
     if (child.running())
@@ -385,6 +431,12 @@ bool BrowserPilot::wantsStop() {
         auto line = poll();
         if (line.empty())
             return false;
+        // Ne jamais consommer une trame d'identifiants en attente de waitForCredentials().
+        if (line.rfind("UI_CREDENTIALS ", 0) == 0) {
+            pending = line + "\n" + pending;
+            wipe(line);
+            return false;
+        }
         const auto requestDiagnostic = browserRequestDiagnostic(line);
         if (!requestDiagnostic.empty())
             std::cout << requestDiagnostic << std::endl;

@@ -301,16 +301,42 @@ async function control(line) {
     if (profile?.status().locked) state('CONNECTING');
     else { authPending = true; state('AUTH_REQUIRED'); }
     void vaultStatus();
-  } else if (parts[0] === 'STATE' && parts.length === 2 && ['BLOCKED', 'ERROR', 'CONNECTING'].includes(parts[1])) {
-    if (parts[1] !== 'CONNECTING') { vpnReady = false; stopSsh(); stopUpdates(); casPrefill.clear(); clearRemember(); downloads?.stop(); }
+  } else if (parts[0] === 'STATE' && parts.length === 2 && ['BLOCKED', 'ERROR', 'CONNECTING', 'NETWORK_PAUSED', 'READY'].includes(parts[1])) {
+    if (parts[1] === 'BLOCKED' || parts[1] === 'ERROR') {
+      vpnReady = false; stopSsh(); stopUpdates(); casPrefill.clear(); clearRemember(); downloads?.stop();
+    }
     state(parts[1]);
     if (parts[1] === 'BLOCKED' && remote && !remote.isDestroyed()) remote.destroy();
-  } else if (parts[0] === 'VPN_READY' && parts.length === 3 && form && !proxySecret) {
+  } else if (parts[0] === 'CONNECT_FAILED' && parts.length === 2 &&
+             ['AUTH_FAILED', 'NETWORK_UNREACHABLE', 'TLS_ERROR', 'TIMEOUT', 'TUNNEL_FAILED'].includes(parts[1]) && form) {
+    vpnReady = false; proxySecret = undefined; authPending = true;
+    casPrefill.clear(); clearRemember();
+    void vaultStatus();
+    state(`CONNECT_FAILED:${parts[1]}`);
+    if (!testMode && !form.isDestroyed()) { if (form.isMinimized()) form.restore(); form.show(); form.focus(); }
+  } else if (parts[0] === 'VPN_SUSPENDED' && parts.length === 2 &&
+             ['TUNNEL_LOST', 'NETWORK_LOST', 'IDENTITY_CHANGED'].includes(parts[1]) && form) {
+    // Perte réelle du tunnel : verrouillage fail-closed côté WFP déjà actif.
+    // On conserve les fenêtres universitaires et l'historique SSH en mémoire pour la reconnexion.
+    vpnReady = false; proxySecret = undefined; authPending = true;
+    casPrefill.clear(); clearRemember();
+    stopUpdates();
+    downloads?.suspend();
+    sshTerminal?.suspend();
+    if (webSession) void webSession.closeAllConnections().catch(() => {});
+    void vaultStatus();
+    state(`VPN_SUSPENDED:${parts[1]}`);
+    if (!testMode && !form.isDestroyed()) { if (form.isMinimized()) form.restore(); form.show(); form.focus(); }
+  } else if (parts[0] === 'FATAL_ERROR' && parts.length === 2 &&
+             ['TAP_FAILED', 'FIREWALL_FAILED', 'OPENVPN_FAILED', 'INTERNAL_ERROR'].includes(parts[1]) && form) {
+    await showFatalLocalScreen(parts[1]);
+  } else if ((parts[0] === 'VPN_READY' || parts[0] === 'VPN_RECONNECTED') && parts.length === 3 && form &&
+             (parts[0] === 'VPN_RECONNECTED' || !proxySecret)) {
     proxyPort = Number(parts[1]); proxySecret = parts[2];
     if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535 || !/^[a-f0-9]{64}$/.test(proxySecret)) throw new Error('proxy');
-    vpnReady = true;
+    vpnReady = true; authPending = false;
     if (!testMode) {
-      try { startUpdates(); }
+      try { stopUpdates(); startUpdates(parts[0] === 'VPN_READY'); }
       catch { stopUpdates(); } // Le contrôle facultatif ne doit pas arrêter la connexion.
     }
     if (rememberPending) {
@@ -324,8 +350,19 @@ async function control(line) {
         finally { credentials.username = ''; credentials.password = ''; }
       })();
     }
-    await openProtectedSession();
-    state(casPrefill.completed ? 'CAS_PREFILLED' : 'READY');
+    if (parts[0] === 'VPN_RECONNECTED' && webSession) {
+      await configureWebSessionProxy();
+      sshTerminal?.resume();
+      if (!remote || remote.isDestroyed()) {
+        remote = protectedWindow();
+        attachMainFrameFailureDiagnostic(remote);
+        await loadInitialPageSafe(remote);
+      }
+      state('RECONNECTED');
+    } else {
+      await openProtectedSession();
+      state(casPrefill.completed ? 'CAS_PREFILLED' : 'READY');
+    }
   } else { throw new Error('control-frame'); }
 }
 function submitCredentials(credentials) {
@@ -339,7 +376,8 @@ function submitCredentials(credentials) {
 }
 ipcMain.handle('myneige:connect', (event, credentials, remember = false) => {
   if (!trusted(event) || !authPending || vaultBusy || typeof remember !== 'boolean' || !validateCredentials(credentials)) throw new Error('Soumission refusée.');
-  profile.start(); clearRemember();
+  if (!profile.status().locked) profile.start();
+  clearRemember();
   if (remember) {
     rememberPending = { user: Buffer.from(credentials.username), password: Buffer.from(credentials.password) };
     rememberTimer = setTimeout(clearRemember, 180000); rememberTimer.unref();
@@ -357,7 +395,7 @@ ipcMain.handle('myneige:vault-unlock', async event => {
     if (!credentials) return { connected: false, message: 'DENIED' };
     try {
       if (epoch !== vaultEpoch || stopping || !trusted(event) || !authPending) return { connected: false, message: 'DENIED' };
-      vaultBusy = false; profile.start(); submitCredentials(credentials); return { connected: true };
+      vaultBusy = false; if (!profile.status().locked) profile.start(); submitCredentials(credentials); return { connected: true };
     } finally { credentials.username = ''; credentials.password = ''; }
   } catch { return { connected: false, message: 'UNAVAILABLE' }; }
   finally { vaultBusy = false; }
@@ -378,6 +416,27 @@ app.on('login', (event, _contents, _details, info, callback) => {
   }
   else callback();
 });
+async function configureWebSessionProxy() {
+  await webSession.setProxy({ mode: 'fixed_servers', proxyRules: `http=127.0.0.1:${proxyPort};https=127.0.0.1:${proxyPort}`, proxyBypassRules: '<-loopback>' });
+  const resolvedProxies = await Promise.all([START_URL, 'https://cas.univ-avignon.fr/', 'https://127.0.0.1/'].map(url => webSession.resolveProxy(url)));
+  if (resolvedProxies.some(value => value !== `PROXY 127.0.0.1:${proxyPort}`)) throw new Error('proxy-fallback');
+  await webSession.closeAllConnections();
+}
+function attachMainFrameFailureDiagnostic(window) {
+  window.webContents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+    if (mainFrame) send(`UI_NET_ERROR ${networkError(description)} code=${Number.isInteger(code) ? code : 0}`);
+  });
+}
+async function loadInitialPageSafe(window) {
+  try {
+    await window.loadURL(START_URL);
+  } catch (error) {
+    if (testMode) throw error;
+    // Une erreur réseau transitoire lors du premier chargement ne doit pas tuer la session VPN :
+    // l'utilisateur peut recharger la page depuis la barre Navigation ou F5.
+    send(`UI_NET_ERROR ${networkError(error?.code || error?.message)}`);
+  }
+}
 async function openProtectedSession() {
   const { createDownloads } = require('./downloads');
   const { createDownloadsWindow } = require('./downloads-window');
@@ -401,21 +460,17 @@ async function openProtectedSession() {
     }
     if (details.resourceType === 'mainFrame') send(`UI_NET_ERROR ${error}`);
   });
-  await webSession.setProxy({ mode: 'fixed_servers', proxyRules: `http=127.0.0.1:${proxyPort};https=127.0.0.1:${proxyPort}`, proxyBypassRules: '<-loopback>' });
-  const resolvedProxies = await Promise.all([START_URL, 'https://cas.univ-avignon.fr/', 'https://127.0.0.1/'].map(url => webSession.resolveProxy(url)));
-  if (resolvedProxies.some(value => value !== `PROXY 127.0.0.1:${proxyPort}`)) throw new Error('proxy-fallback');
-  await webSession.closeAllConnections();
+  await configureWebSessionProxy();
   remote = protectedWindow();
-  remote.webContents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
-    if (mainFrame) send(`UI_NET_ERROR ${networkError(description)} code=${Number.isInteger(code) ? code : 0}`);
-  });
-  await remote.loadURL(START_URL);
+  attachMainFrameFailureDiagnostic(remote);
+  await loadInitialPageSafe(remote);
 }
 function protectedWindow(browserSession = webSession, prefiller = casPrefill) {
   const { createProtectedWindow } = require('./protected-window');
   return createProtectedWindow({ BrowserWindow, session: browserSession, prefiller, owners: prefillOwners, show: !testMode,
     downloads: browserSession === webSession ? downloads : undefined, ready: () => (testMode || vpnReady) && !stopping,
     mailReport: metadata => send(`UI_MAIL_SSO ${metadata}`), checkUpdates: manualUpdateCheck,
+    onRenderGone: reason => send(`BROWSER_DIAGNOSTIC kind=RENDER_GONE code=${/^[a-zA-Z0-9_-]{1,32}$/.test(reason) ? reason : 'OTHER'}`),
     openSsh: !testMode && browserSession === webSession ? openPedagoTerminal : undefined });
 }
 async function openPedagoTerminal(parent) {
@@ -481,6 +536,24 @@ async function expireSession() {
     await webSession.clearStorageData();
   }
 }
+async function showFatalLocalScreen(code) {
+  vpnReady = false; authPending = false; proxySecret = undefined;
+  sessionLifecycle?.dispose();
+  stopUpdates();
+  stopSsh();
+  ++vaultEpoch; clearRemember(); profile?.stop(); vault?.stop(); casPrefill.clear(); downloads?.stop();
+  downloadsWindow?.dispose();
+  for (const window of BrowserWindow.getAllWindows()) if (window !== form) window.destroy();
+  if (form && !form.isDestroyed()) {
+    state(`FATAL_ERROR:${code}`);
+    if (form.isMinimized()) form.restore();
+    if (!testMode) { form.show(); form.focus(); }
+  }
+  if (webSession) {
+    await webSession.closeAllConnections().catch(() => {});
+    await webSession.clearStorageData().catch(() => {});
+  }
+}
 function shutdown(failed = false) {
   if (stopping) return;
   stopping = true; authPending = false; proxySecret = undefined;
@@ -495,5 +568,8 @@ function shutdown(failed = false) {
   if (webSession) webSession.closeAllConnections().finally(() => app.exit(failed ? 1 : 0)); else app.exit(failed ? 1 : 0);
 }
 app.on('window-all-closed', () => { if (!stopping) { send('UI_STOP'); shutdown(); } });
-process.on('uncaughtException', () => { send('UI_ERROR UNEXPECTED'); shutdown(true); });
-process.on('unhandledRejection', () => { send('UI_ERROR UNEXPECTED'); shutdown(true); });
+process.on('uncaughtException', error => { diagnostic(error); send('UI_ERROR UNEXPECTED'); shutdown(true); });
+process.on('unhandledRejection', error => {
+  diagnostic(error);
+  if (!form || testMode) { send('UI_ERROR UNEXPECTED'); shutdown(true); }
+});

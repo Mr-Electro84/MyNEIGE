@@ -43,7 +43,10 @@ function createSshWindow({ BrowserWindow, ipcMain, dialog, localSession, vault, 
   const alive = () => !disposed && ready() && window && !window.isDestroyed();
   const trusted = (event, owner, url) => owner && !owner.isDestroyed() && event.sender === owner.webContents &&
     event.senderFrame === owner.webContents.mainFrame && event.senderFrame.url === url;
-  const state = value => { if (alive()) window.webContents.send('myneige:ssh-state', value, epoch); };
+  const state = (value, force = false) => {
+    if (!disposed && window && !window.isDestroyed() && (force || ready()))
+      window.webContents.send('myneige:ssh-state', value, epoch);
+  };
   function secureWindow(options, preload) {
     const created = new BrowserWindow({ icon: APP_ICON, show: false, ...options,
       webPreferences: { session: localSession, preload: path.join(__dirname, '../preload', preload),
@@ -76,9 +79,21 @@ function createSshWindow({ BrowserWindow, ipcMain, dialog, localSession, vault, 
       }).catch(() => { if (promptWindow === current) finishPrompt(); });
     });
   }
+  let suspendedByVpn = false;
   function invalidate() {
-    ++epoch; busy = false; sshConnected = false; finishPrompt(); vault.cancelActive();
+    ++epoch; busy = false; sshConnected = false; suspendedByVpn = false; finishPrompt(); vault.cancelActive();
     connection?.stop(); connection = undefined; state('closed');
+  }
+  function suspend() {
+    ++epoch; busy = false; sshConnected = false; suspendedByVpn = true; finishPrompt(); vault.cancelActive();
+    connection?.stop(); connection = undefined;
+    // Conserver la fenêtre et l'historique xterm visibles pendant la coupure VPN.
+    state('vpn-suspended', true);
+  }
+  function resume() {
+    if (!suspendedByVpn || !alive()) return;
+    suspendedByVpn = false;
+    state('closed');
   }
   function close() {
     invalidate();
@@ -175,6 +190,8 @@ function createSshWindow({ BrowserWindow, ipcMain, dialog, localSession, vault, 
       if (created) void authenticate();
     },
     invalidate,
+    suspend,
+    resume,
     close,
     dispose() {
       if (disposed) return;

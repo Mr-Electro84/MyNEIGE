@@ -45,6 +45,8 @@ let currentState = 'INIT';
 let authReady = false;
 let busy = false;
 let manualMode = false;
+let reconnectingMode = false;
+let customBanner = null;
 let profileManageOpen = false;
 let profileLoaded = false;
 let profileData = { available: false, present: false, ready: false, busy: false, locked: false };
@@ -74,11 +76,35 @@ const stateInfo = Object.freeze({
   AUTH_REQUIRED: { title: 'Connexion', text: '', tone: 'info', showBanner: false },
   CONNECTING: { title: 'Connexion en cours', text: 'Connexion au VPN universitaire…', tone: 'info', showBanner: true },
   READY: { title: 'Session active', text: 'VPN connecté. La fenêtre universitaire est ouverte.', tone: 'ok', showBanner: true },
+  RECONNECTED: { title: 'Session active', text: 'Connexion VPN rétablie. Vos fenêtres universitaires sont à nouveau actives.', tone: 'ok', showBanner: true },
+  NETWORK_PAUSED: { title: 'Micro-coupure réseau', text: 'Connexion Internet momentanément perdue. La navigation est suspendue en attendant le retour du réseau…', tone: 'warn', showBanner: true },
   CAS_PREFILLED: { title: 'Session active', text: 'Identifiants CAS préremplis. Cliquez sur « SE CONNECTER » dans la fenêtre universitaire.', tone: 'ok', showBanner: true },
   CAS_MANUAL: { title: 'Session active', text: 'VPN connecté. Saisissez vos identifiants directement sur le site.', tone: 'warn', showBanner: true },
   SESSION_EXTENDED: { title: 'Session active', text: 'Session prolongée de deux heures.', tone: 'ok', showBanner: true },
+  VPN_SUSPENDED: { title: 'Connexion interrompue', text: 'Le tunnel VPN a été perdu. Vos fenêtres universitaires restent ouvertes mais bloquées jusqu’à la reconnexion.', tone: 'warn', showBanner: true },
   BLOCKED: { title: 'Connexion interrompue', text: 'Session arrêtée ou connexion perdue. La navigation est bloquée.', tone: 'error', showBanner: true },
   ERROR: { title: 'Échec de connexion', text: 'La connexion a échoué. Vérifiez vos identifiants ou le diagnostic local.', tone: 'error', showBanner: true }
+});
+
+const connectFailureMessages = Object.freeze({
+  AUTH_FAILED: 'Identifiants refusés par le serveur VPN. Vérifiez votre identifiant et votre mot de passe puis réessayez.',
+  NETWORK_UNREACHABLE: 'Serveur VPN injoignable. Vérifiez votre connexion Internet puis réessayez.',
+  TLS_ERROR: 'Échec de vérification TLS avec le serveur VPN. Vérifiez votre profil ou réessayez.',
+  TIMEOUT: 'Délai de connexion dépassé. Vérifiez votre connexion Internet puis réessayez.',
+  TUNNEL_FAILED: 'Impossible d’établir le tunnel VPN. Vérifiez votre connexion Internet puis réessayez.'
+});
+
+const suspendedMessages = Object.freeze({
+  TUNNEL_LOST: 'Le tunnel VPN a été interrompu. Vos fenêtres universitaires restent ouvertes mais isolées : reconnectez-vous pour reprendre.',
+  NETWORK_LOST: 'La connexion Internet a été perdue. Une fois le réseau rétabli, reconnectez-vous pour reprendre sans fermer vos pages.',
+  IDENTITY_CHANGED: 'Un changement de l’interface VPN a été détecté. Par sécurité, le tunnel a été arrêté : reconnectez-vous pour ouvrir un nouveau tunnel vérifié.'
+});
+
+const fatalErrorMessages = Object.freeze({
+  TAP_FAILED: 'Impossible d’initialiser l’adaptateur réseau dédié (pilote TAP OpenVPN).',
+  FIREWALL_FAILED: 'Impossible d’appliquer les règles de protection réseau Windows (WFP).',
+  OPENVPN_FAILED: 'Le moteur OpenVPN ne répond plus ou a rencontré une erreur critique.',
+  INTERNAL_ERROR: 'Une erreur interne a obligé MyNEIGE à arrêter la connexion protégée.'
 });
 
 function setFeedback(element, text, kind = 'info') {
@@ -88,24 +114,27 @@ function setFeedback(element, text, kind = 'info') {
 }
 
 function isSessionFlow() {
-  return ['CONNECTING', 'READY', 'CAS_PREFILLED', 'CAS_MANUAL', 'SESSION_EXTENDED', 'BLOCKED', 'ERROR'].includes(currentState);
+  return ['CONNECTING', 'READY', 'RECONNECTED', 'NETWORK_PAUSED', 'CAS_PREFILLED', 'CAS_MANUAL', 'SESSION_EXTENDED', 'VPN_SUSPENDED', 'BLOCKED', 'ERROR'].includes(currentState);
 }
 
 function render() {
-  const info = stateInfo[currentState] || { title: 'Connexion', text: 'Vérification de la connexion…', tone: 'info', showBanner: true };
+  const baseInfo = stateInfo[currentState] || { title: 'Connexion', text: 'Vérification de la connexion…', tone: 'info', showBanner: true };
+  const info = customBanner ? { ...baseInfo, ...customBanner } : baseInfo;
   loginTitle.textContent = info.title;
   state.textContent = info.text;
   state.hidden = !info.showBanner || !info.text;
   state.dataset.tone = info.tone;
 
   const sessionFlow = isSessionFlow();
-  const profileReady = Boolean(profileData.ready);
+  const profileReady = Boolean(profileData.ready || profileData.locked);
   const showSetup = !sessionFlow && (currentState === 'PROFILE_REQUIRED' || (profileLoaded && !profileReady));
-  const showAuth = currentState === 'AUTH_REQUIRED' && !showSetup;
+  const showAuth = (currentState === 'AUTH_REQUIRED' || currentState === 'VPN_SUSPENDED') && !showSetup;
 
   profileSetup.hidden = !showSetup;
   authSection.hidden = !showAuth;
   sessionActions.hidden = !sessionFlow;
+  savedConnect.textContent = reconnectingMode ? 'Se reconnecter avec Windows Hello' : 'Se connecter avec Windows Hello';
+  connect.textContent = reconnectingMode ? 'Se reconnecter' : 'Se connecter';
 
   const importDisabled = !profileData.available || profileData.busy || profileData.locked || busy;
   const deleteDisabled = importDisabled || !profileData.present;
@@ -254,10 +283,56 @@ window.myneige.onState(value => {
   if (value === 'SESSION_EXPIRED') {
     if (alphaDialog.open) alphaDialog.close();
     mainEl.hidden = true;
+    document.getElementById('fatal-error').hidden = true;
     document.getElementById('session-ended').hidden = false;
     document.getElementById('ended-close').focus();
     return;
   }
+  if (typeof value === 'string' && value.startsWith('FATAL_ERROR:')) {
+    const code = value.slice('FATAL_ERROR:'.length);
+    if (alphaDialog.open) alphaDialog.close();
+    mainEl.hidden = true;
+    document.getElementById('session-ended').hidden = true;
+    document.getElementById('fatal-detail').textContent = fatalErrorMessages[code] || fatalErrorMessages.INTERNAL_ERROR;
+    document.getElementById('fatal-error').hidden = false;
+    document.getElementById('fatal-close').focus();
+    return;
+  }
+  if (typeof value === 'string' && value.startsWith('CONNECT_FAILED:')) {
+    const reason = value.slice('CONNECT_FAILED:'.length);
+    currentState = reconnectingMode ? 'VPN_SUSPENDED' : 'AUTH_REQUIRED';
+    customBanner = {
+      title: reconnectingMode ? 'Échec de reconnexion' : 'Échec de connexion',
+      text: connectFailureMessages[reason] || connectFailureMessages.TUNNEL_FAILED,
+      tone: 'error',
+      showBanner: true
+    };
+    authReady = true;
+    busy = false;
+    username.value = ''; password.value = '';
+    render();
+    if (!form.hidden && !username.disabled) username.focus();
+    return;
+  }
+  if (typeof value === 'string' && value.startsWith('VPN_SUSPENDED:')) {
+    const reason = value.slice('VPN_SUSPENDED:'.length);
+    reconnectingMode = true;
+    currentState = 'VPN_SUSPENDED';
+    customBanner = {
+      title: 'Connexion interrompue',
+      text: suspendedMessages[reason] || suspendedMessages.TUNNEL_LOST,
+      tone: 'warn',
+      showBanner: true
+    };
+    authReady = true;
+    busy = false;
+    username.value = ''; password.value = '';
+    render();
+    if (!form.hidden && !username.disabled) username.focus();
+    return;
+  }
+  customBanner = null;
+  if (['READY', 'RECONNECTED', 'CAS_PREFILLED', 'CAS_MANUAL'].includes(value)) reconnectingMode = false;
   currentState = value;
   const enabled = value === 'AUTH_REQUIRED';
   authReady = enabled;
@@ -308,6 +383,7 @@ document.getElementById('disconnect').addEventListener('click', () => {
 });
 
 document.getElementById('ended-close').addEventListener('click', () => window.myneige.disconnect());
+document.getElementById('fatal-close').addEventListener('click', () => window.myneige.disconnect());
 
 alphaInfo.addEventListener('click', () => {
   if (!alphaDialog.open) alphaDialog.showModal();

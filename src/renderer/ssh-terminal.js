@@ -17,6 +17,7 @@ const labels = {
   cancelled: { text: 'Connexion annulée', tone: 'idle' },
   'authentication-failed': { text: 'Identifiants refusés', tone: 'error' },
   'host-changed': { text: 'Clé serveur modifiée · connexion bloquée', tone: 'error' },
+  'vpn-suspended': { text: 'VPN interrompu · reconnectez MyNEIGE pour reprendre', tone: 'error' },
   error: { text: 'Connexion impossible ou interrompue', tone: 'error' }
 };
 let connected = false, generation = 0, newOutput = false, toolPending = false, searchTimer;
@@ -49,7 +50,8 @@ api.onState((value, epoch) => {
   statusEl.textContent = info.text;
   statusEl.dataset.state = info.tone;
   element('status-dot').dataset.state = info.tone;
-  const showConnect = !busy && !connected;
+  const vpnSuspended = value === 'vpn-suspended';
+  const showConnect = !busy && !connected && !vpnSuspended;
   element('connect').disabled = !showConnect;
   element('connect').hidden = !showConnect;
   element('manual').disabled = !showConnect;

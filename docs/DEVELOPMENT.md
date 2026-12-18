@@ -45,6 +45,7 @@ Après `npm ci`, ces commandes utilisent les tests locaux et leurs données fict
 | `npm run test:downloads` | Fenêtre locale des téléchargements, métadonnées, actions système simulées, fichiers absents, IPC et arrêt de session. |
 | `npm run test:mail` | Parcours SSO Mail/PARTAGE avec réponses TLS locales, sans authentification réelle. |
 | `npm run test:session` | Avertissement local, prolongation et écran de fin de session dans Electron, avec échéance simulée. |
+| `npm run test:resilience` | Parcours UI de résilience dans Electron : échec initial récupérable, micro-coupure (`NETWORK_PAUSED`), suspension/reconnexion VPN et écran local d’erreur fatale. |
 | `npm run test:updates` | API simulée derrière un proxy authentifié, toast local, actions IPC et préférence de rappel. |
 | `npm run test:ssh` | Fenêtre du terminal xterm.js, dialogue modal, Hello simulé, IPC et arrêt ; les tests Node inclus dans `npm test` couvrent aussi un serveur SSH local fictif. |
 

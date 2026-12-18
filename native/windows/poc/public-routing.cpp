@@ -19,17 +19,30 @@ std::string relayConfiguration(const Adapter &network, const std::vector<uint32_
         configuration += (i ? "," : "") + ipText(dns[i]);
     return configuration + "\n" + host + "\n" + token + "\n" + scope + "\n" + std::to_string(publicPort) + "\n";
 }
-void PublicRelay::start(Job &job, Firewall &firewall, Staging &staging, const Adapter &network, const std::string &token) {
+void PublicRelay::start(Job &job, Firewall &firewall, Staging &staging, const Adapter &selectedNetwork, const std::string &token) {
     require(!child.process.h && port == 0, "Public relay already started");
-    firewall.allowPublicRelay(staging.publicExecutable.wstring(), network);
+    firewall.allowPublicRelay(staging.publicExecutable.wstring(), selectedNetwork);
     child = job.spawn(staging.publicExecutable.wstring(), {}, true, true);
-    auto configuration = relayConfiguration(network, network.dns, "partage.univ-avignon.fr", token, "public");
+    auto configuration = relayConfiguration(selectedNetwork, selectedNetwork.dns, "partage.univ-avignon.fr", token, "public");
     writePipe(child.input.h, configuration); wipe(configuration);
     const auto fields = split(child.line(10000), ' ');
     require(fields.size() == 2 && fields[0] == "PUBLIC_READY", "Public relay did not become ready");
     const auto value = std::stoul(fields[1]);
     require(value > 0 && value <= 65535, "Invalid public relay listener");
     port = static_cast<uint16_t>(value);
+    network = selectedNetwork;
+}
+void PublicRelay::stop(Firewall &firewall, const std::wstring &relayExecutable) {
+    child.stop();
+    port = 0;
+    network = {};
+    if (!relayExecutable.empty())
+        firewall.revokeBrowserProxy(relayExecutable);
+    firewall.revokePublicRelay();
+}
+bool PublicRelay::matches(const Adapter &candidate) const {
+    return port != 0 && child.running() && network.index == candidate.index && network.luid == candidate.luid &&
+           network.address == candidate.address && network.guid == candidate.guid && network.dns == candidate.dns;
 }
 void publicRelayChecks(Job &job, Firewall &firewall, Staging &staging) {
     // Les rôles ne sont pas négociables : même le superviseur ne peut les inverser.

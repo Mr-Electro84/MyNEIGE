@@ -1,5 +1,6 @@
 #include "session.hpp"
 #include "startup.hpp"
+#include "resilience.hpp"
 
 namespace neige {
 int selfTest() {
@@ -425,6 +426,59 @@ int selfTest() {
                 "TAP hardware ID rejected");
         for (const auto *other : {L"ovpn-dco", L"root\\tap0901-foreign", L"tap0901.evil", L"root\\other", L""})
             require(!isTapHardwareId(other), "Foreign hardware ID accepted as TAP");
+    });
+    test("résilience : classification sûre des erreurs de connexion et fatales", [] {
+        require(classifyConnectionError("AUTHENTICATION_OR_SERVER_POLICY_REJECTED", "opaque") == "AUTH_FAILED",
+                "Auth failure misclassified");
+        require(classifyConnectionError("VPN_SERVER_DNS_FAILED", "opaque") == "NETWORK_UNREACHABLE",
+                "DNS failure misclassified");
+        require(classifyConnectionError("TLS_HANDSHAKE_FAILED", "opaque") == "TLS_ERROR",
+                "TLS failure misclassified");
+        require(classifyConnectionError("INITIALIZATION", "VPN connection timed out") == "TIMEOUT",
+                "Timeout misclassified");
+        require(classifyConnectionError("INITIALIZATION", "other") == "TUNNEL_FAILED",
+                "Generic failure misclassified");
+        require(classifyFatalError("Cannot create dedicated TAP adapter") == "TAP_FAILED",
+                "TAP fatal error misclassified");
+        require(classifyFatalError("Begin WFP transaction (Windows 5)") == "FIREWALL_FAILED",
+                "WFP fatal error misclassified");
+        require(classifyFatalError("OpenVPN did not establish its management channel") == "OPENVPN_FAILED",
+                "OpenVPN fatal error misclassified");
+        require(classifyFatalError("unexpected internal issue") == "INTERNAL_ERROR",
+                "Generic fatal error misclassified");
+    });
+    test("résilience : fenêtre de grâce TAP et suspension immédiate sur altération d'identité", [] {
+        TapHealthTracker tap;
+        require(tap.onLookupFailed(1000) == TapHealthTracker::Action::Grace, "First transient lookup should wait");
+        require(tap.onLookupFailed(3999) == TapHealthTracker::Action::Grace, "Within grace window should wait");
+        require(tap.onHealthy() == TapHealthTracker::Action::Healthy, "Recovery did not reset grace");
+        require(tap.onLookupFailed(5000) == TapHealthTracker::Action::Grace, "New failure window did not restart");
+        require(tap.onLookupFailed(8000) == TapHealthTracker::Action::Suspend, "Grace expiry did not suspend");
+        require(tap.onIdentityViolation() == TapHealthTracker::Action::Suspend,
+                "Identity violation must suspend immediately");
+    });
+    test("résilience : suivi des micro-coupures physiques et notifications de pause", [] {
+        PhysicalOutageTracker outage;
+        auto first = outage.onMissing(1000);
+        require(first.justStarted && !first.notifyPaused, "Short micro-outage should not notify UI immediately");
+        auto shortRecovered = outage.onPresent();
+        require(shortRecovered.recovered && !shortRecovered.clearPausedNotice,
+                "Short micro-outage recovery should stay silent");
+        outage.onMissing(2000);
+        auto beforeThreshold = outage.onMissing(3499);
+        require(!beforeThreshold.justStarted && !beforeThreshold.notifyPaused, "Early pause notification");
+        auto atThreshold = outage.onMissing(3500);
+        require(atThreshold.notifyPaused, "Long outage did not notify UI");
+        auto repeated = outage.onMissing(4000);
+        require(!repeated.notifyPaused, "Duplicate pause notification");
+        auto recovered = outage.onPresent();
+        require(recovered.recovered && recovered.clearPausedNotice, "Recovery did not clear pause notice");
+    });
+    test("résilience : diagnostics sûrs du relais pour accept transitoire et rotation publique", [] {
+        require(safeRelayDiagnostic("RELAY_PUBLIC_PORT_UPDATED"), "Public port update diagnostic refused");
+        require(safeRelayDiagnostic("RELAY_ACCEPT_TRANSIENT wsa=10054"), "Transient accept diagnostic refused");
+        require(!safeRelayDiagnostic("RELAY_ACCEPT_TRANSIENT wsa=9999999"), "Oversized WSA accepted");
+        require(!safeRelayDiagnostic("RELAY_ACCEPT_TRANSIENT secret=abc"), "Unexpected accept field accepted");
     });
     std::cout << passed << " protocol tests passed. No VPN, WFP or routing changes performed.\n";
     return 0;

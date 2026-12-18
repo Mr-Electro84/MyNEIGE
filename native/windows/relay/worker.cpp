@@ -34,8 +34,10 @@ static void tunnel(SOCKET client, SOCKET remote, bool ssh = false) {
             FD_SET(remote, &reads);
         timeval timeout{0, 200000};
         int count = select(0, &reads, nullptr, nullptr, &timeout);
+        if (count < 0 && WSAGetLastError() == WSAEINTR)
+            continue;
         require(count >= 0, "Tunnel select failed");
-        require(GetTickCount64() - lastActivity < (ssh ? 180000u : 20000u), "Tunnel idle timeout");
+        require(GetTickCount64() - lastActivity < (ssh ? 180000u : 60000u), "Tunnel idle timeout");
         for (int side = 0; side < 2; ++side) {
             SOCKET source = side == 0 ? client : remote, destination = side == 0 ? remote : client;
             if (!FD_ISSET(source, &reads))
@@ -112,9 +114,43 @@ int relayWorker() {
     // Browser resources require concurrent CONNECTs; concurrency remains explicitly bounded.
     static std::atomic<unsigned> active{0};
     static RelaySlots slots;
+    auto activePublicPort = std::make_shared<std::atomic<uint16_t>>(publicPort);
+    if constexpr (!publicMode) {
+        if (scope == "university") {
+            // Le superviseur élevé peut suspendre (port 0) ou faire tourner le port du relais public
+            // en cas de micro-coupure ou de changement d'interface physique, sans redémarrer le relais VPN.
+            std::thread([activePublicPort]() {
+                std::string control;
+                while (std::getline(std::cin, control)) {
+                    control = trim(control);
+                    if (control.rfind("PUBLIC_PORT ", 0) != 0)
+                        continue;
+                    const auto portText = control.substr(12);
+                    if (portText.empty() || portText.size() > 5 ||
+                        portText.find_first_not_of("0123456789") != std::string::npos)
+                        continue;
+                    const auto parsed = std::stoul(portText);
+                    if (parsed <= 65535) {
+                        activePublicPort->store(static_cast<uint16_t>(parsed));
+                        std::osyncstream(std::cout) << "RELAY_PUBLIC_PORT_UPDATED" << std::endl;
+                    }
+                }
+            }).detach();
+        }
+    }
+    unsigned consecutiveAcceptErrors = 0;
     for (;;) {
         Socket client(accept(listener.s, nullptr, nullptr));
-        require(client.s != INVALID_SOCKET, "Proxy accept failed");
+        if (client.s == INVALID_SOCKET) {
+            const int code = WSAGetLastError();
+            const bool transient = code == WSAECONNRESET || code == WSAEWOULDBLOCK || code == WSAEINTR ||
+                                   code == WSAEMFILE || code == WSAENOBUFS || code == WSAECONNABORTED;
+            require(transient && ++consecutiveAcceptErrors <= 64, "Proxy accept failed");
+            std::osyncstream(std::cout) << "RELAY_ACCEPT_TRANSIENT wsa=" << code << std::endl;
+            Sleep(20);
+            continue;
+        }
+        consecutiveAcceptErrors = 0;
         socketTimeout(client.s, 3000);
         const unsigned entryLimit = publicMode ? RelaySlots::limit : 80;
         if (active.fetch_add(1) >= entryLimit) {
@@ -127,7 +163,7 @@ int relayWorker() {
             }
             continue;
         }
-        std::thread([client = std::move(client), vpn, dns, host, expected, expectedSsh, scope, publicPort]() mutable {
+        std::thread([client = std::move(client), vpn, dns, host, expected, expectedSsh, scope, activePublicPort]() mutable {
             struct Count {
                 bool reserved = false, publicRoute = false;
                 ~Count() {
@@ -169,9 +205,11 @@ int relayWorker() {
                     // Le relais VPN ne résout jamais ces noms. Le second relais
                     // revérifie la liste publique avant toute résolution locale.
                     stage = "CONNECT";
+                    const uint16_t currentPublicPort = activePublicPort->load();
+                    require(currentPublicPort != 0, "Public relay temporarily unavailable");
                     Socket upstream(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
                     require(upstream.s != INVALID_SOCKET, "Cannot create public proxy connection");
-                    connectWithin(upstream.s, endpoint(0x7f000001, publicPort), 3000);
+                    connectWithin(upstream.s, endpoint(0x7f000001, currentPublicPort), 3000);
                     auto header = publicConnectHeader(request.host, expected);
                     sendText(upstream.s, header); wipe(header);
                     established = true; stage = "TUNNEL";

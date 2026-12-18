@@ -127,6 +127,7 @@ function createDownloads({ session, ready, directory, show = async () => {}, rep
     },
     async show(window) { if (!stopped && ready() && windows.has(window?.webContents) && !window.isDestroyed()) await show(window); },
     cancelAll,
+    suspend() { cancelAll(); notify(); },
     stop() { stopped = true; cancelAll(); notify(); },
     dispose() { stopped = true; cancelAll(); notify(); listeners.clear(); history.length = 0;
       session.removeListener('will-download', onDownload); windows.clear(); }

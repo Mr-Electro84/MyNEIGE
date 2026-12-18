@@ -30,11 +30,13 @@ Le formulaire vide ses champs après soumission. Les buffers natifs sont effacé
 
 L’enregistrement explicite après authentification VPN utilise un coffre DPAPI par utilisateur, un auxiliaire natif sans réseau et une vérification Windows Hello dans cet auxiliaire avant lecture. Le formulaire local ne reçoit pas le mot de passe enregistré. La suppression n’exige aucun déverrouillage et invalide les réutilisations en attente ; les sessions déjà connectées restent distinctes. Le contrôle Hello applicatif n’est pas une liaison cryptographique de la clé DPAPI à une nouvelle présence utilisateur. Le compte du bureau interactif est retenu pour les travailleurs et leurs ACL ; une élévation avec un autre administrateur ne doit pas conduire à utiliser son coffre en secours. Voir [J2_CREDENTIALS_SETUP.md](J2_CREDENTIALS_SETUP.md) pour la recette et ses limites.
 
-## Arrêt et récupération
+## Arrêt, résilience et récupération
 
-Les Jobs sont fermés et leur extinction vérifiée avant retrait des filtres. Un crash du contrôleur tue ses enfants ; la politique WFP persistante conserve le blocage jusqu’à récupération. Le journal protégé identifie uniquement le TAP créé par cette session. La récupération ne supprime ni VPN tiers ni règles étrangères.
+Les Jobs sont fermés et leur extinction vérifiée avant retrait des filtres. Un crash du contrôleur tue ses enfants ; la politique WFP persistante conserve le blocage jusqu’à récupération. Le journal protégé identifie uniquement le TAP créé par cette session. En mode navigateur, après acquisition exclusive du mutex de session, le contrôleur récupère automatiquement les seuls résidus MyNEIGE (filtres WFP et dossiers `session-*` orphelins) sans toucher aux règles tierces ni aux caches runtime valides.
 
-Une variation réseau, un changement d’identité ou une sortie de `CONNECTED` bloque la session. Il n’existe pas de secours physique ni de reconnexion automatique utilisant les anciennes adresses.
+Pendant une micro-coupure physique brève (disparition momentanée de la route par défaut physique alors qu’OpenVPN reste en `CONNECTED` et le TAP inchangé), le contrôleur retire temporairement la route TAP de métrique 60000 puis la réinstalle au retour du réseau. Les requêtes protégées restent bloquées sous WFP (aucun repli physique). Le relais public suit les changements d’interface physique non-VPN par rotation de ses filtres WFP et mise à jour du port interne, sans interrompre le tunnel VPN.
+
+Une perte réelle du tunnel (sortie de `CONNECTED`, arrêt d’OpenVPN, disparition du TAP au-delà de la fenêtre de grâce ou changement d’identité/DNS du TAP) révoque immédiatement le permis proxy WFP d’Electron et arrête l’ancienne génération réseau, tout en conservant les fenêtres universitaires et le terminal SSH ouverts et isolés sous WFP. Il n’existe ni secours physique ni reconnexion automatique utilisant les anciennes adresses ou un mot de passe conservé en mémoire (`auth-nocache`) : l’utilisateur déclenche explicitement une nouvelle génération de tunnel vérifiée (TAP, OpenVPN, relais et permis WFP neufs) depuis le formulaire local ou via Windows Hello. En cas d’erreur irrécupérable, les pages distantes sont fermées et un écran local confiné explique la cause avant nettoyage.
 
 ## Limites du choix
 

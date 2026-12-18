@@ -1,6 +1,8 @@
 #include "session.hpp"
 #include "browser.hpp"
+#include "resilience.hpp"
 #include <exception>
+#include <optional>
 #include <thread>
 #include <winhttp.h>
 
@@ -549,6 +551,8 @@ int connectSession(const Options &options) {
     protectSupervisor();
     require(options.seconds >= 1 && options.seconds <= (options.browserMode ? browserSessionSeconds : 60u), "Invalid pilot duration");
     auto mutex = sessionMutex();
+    if (options.browserMode && Firewall::recoverStaleSessions())
+        std::cout << "STALE_SESSION_RECOVERED" << std::endl;
     validateOpenVpn(options.openvpn);
     auto config = options.browserMode ? std::string{} : normalizeProfile(readTextFile(options.profile));
     Socket localTestServer;
@@ -561,19 +565,16 @@ int connectSession(const Options &options) {
         config.replace(position, config.find('\n', position) - position,
                        "remote 127.0.0.1 " + std::to_string(localPort));
     }
-    auto baseline = NetworkSnapshot::capture();
+    auto baseline = options.browserMode ? NetworkSnapshot{} : NetworkSnapshot::capture();
     Staging staging;
-    Job job;
+    auto networkJob = std::make_unique<Job>();
     Child openvpn, relay;
-    // Choix figé avant la création du tunnel ; aucun proxy/DNS système modifié.
-    const auto usualNetwork = options.browserMode ? publicNetwork() : Adapter{};
     PublicRelay publicRelay;
     std::unique_ptr<BrowserPilot> browser;
     Management management;
     OwnedRoute route;
     Firewall firewall;
-    PushOptions pushed;
-    DedicatedTap tap(job, std::filesystem::absolute(options.openvpn), staging.directory);
+    auto tap = std::make_unique<DedicatedTap>(*networkJob, std::filesystem::absolute(options.openvpn), staging.directory);
     std::thread tapThread;
     std::exception_ptr tapError;
     uint64_t tapElapsedMs = 0;
@@ -583,14 +584,12 @@ int connectSession(const Options &options) {
     };
     std::string token = randomHex();
     bool success = false;
-    uint64_t vpnLuid = 0;
     std::string lastDiagnostic = "INITIALIZATION";
-    std::set<std::string> reportedDiagnostics;
     cancelled = false;
     SetConsoleCtrlHandler(consoleHandler, TRUE);
     auto stopNetwork = [&] {
         relay.stop();
-        publicRelay.child.stop();
+        publicRelay.stop(firewall, staging.executable.wstring());
         try {
             if (management.socket.s != INVALID_SOCKET)
                 management.command("signal SIGTERM");
@@ -599,10 +598,18 @@ int connectSession(const Options &options) {
         if (openvpn.running())
             WaitForSingleObject(openvpn.process.h, 3000);
         openvpn.stop();
-        job.terminate();
+        if (networkJob)
+            networkJob->terminate();
         management.socket.reset();
+        management.pending.clear();
+        management.deferred.clear();
         route.remove();
-        tap.remove();
+        if (tap)
+            tap->remove();
+        if (firewall.owns) {
+            firewall.revokeVpnGeneration();
+            firewall.revokePublicRelay();
+        }
     };
     auto cleanup = [&] {
         // Kill/join all emitters before touching route or WFP; persistent WFP is retained if route cleanup fails.
@@ -622,8 +629,8 @@ int connectSession(const Options &options) {
             staging.allowUserRead();
             tapThread = std::thread([&] {
                 try {
-                    tap.create();
-                    firewall.quarantineTunnel(tap.identity);
+                    tap->create();
+                    firewall.quarantineTunnel(tap->identity);
                     tapElapsedMs = GetTickCount64() - startupStarted;
                 } catch (...) {
                     tapError = std::current_exception();
@@ -640,333 +647,662 @@ int connectSession(const Options &options) {
                 std::rethrow_exception(tapError);
             std::cout << "STARTUP_TAP elapsed_ms=" << tapElapsedMs << std::endl;
         } else {
-            tap.create();
+            tap->create();
             std::cout << "STARTUP_TAP elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
-            firewall.install(staging.executable.wstring(), &tap.identity);
+            firewall.install(staging.executable.wstring(), &tap->identity);
         }
         {
             std::ofstream file(staging.profile, std::ios::binary);
             require(bool(file) && bool(file << config), "Cannot write protected VPN configuration");
         }
-        uint16_t managementPort = 0;
-        auto listener = loopbackListener(managementPort);
-        auto managementToken = randomHex();
-        openvpn = job.spawn(std::filesystem::absolute(options.openvpn).wstring(),
-                            {L"--config", staging.profile.wstring(), L"--dev-node", tap.name, L"--management",
-                             L"127.0.0.1", std::to_wstring(managementPort), L"stdin", L"--management-client",
-                             L"--management-hold", L"--management-query-passwords"},
-                            false);
-        writePipe(openvpn.input.h, managementToken + "\n");
-        openvpn.input.reset();
-        std::cout << "OPENVPN_STARTING (no raw logs are recorded)\n";
-        auto deadline = GetTickCount64() + 30000;
-        sockaddr_in remote{};
-        int remoteLength = sizeof(remote);
-        while (!readable(listener.s, 50)) {
-            require(!cancelled && openvpn.running() && GetTickCount64() < deadline,
-                    "OpenVPN did not establish its management channel");
-        }
-        management.socket = Socket(accept(listener.s, reinterpret_cast<sockaddr *>(&remote), &remoteLength));
-        require(management.socket.s != INVALID_SOCKET, "Cannot accept OpenVPN control");
-        sockaddr_in local{};
-        int localLength = sizeof(local);
-        require(getsockname(management.socket.s, reinterpret_cast<sockaddr *>(&local), &localLength) == 0,
-                "Cannot inspect control endpoint");
-        require(tcpOwner(local, remote) == openvpn.pid, "Management peer is not the supervised OpenVPN process");
-        listener.reset();
-        socketTimeout(management.socket.s, 5000);
-        // The password prompt does not end in a newline. Consume it explicitly before the line protocol.
-        std::string greeting;
-        deadline = GetTickCount64() + 10000;
-        while (greeting.find("ENTER PASSWORD:") == std::string::npos) {
-            require(GetTickCount64() < deadline, "OpenVPN management authentication prompt missing");
-            if (readable(management.socket.s, 100)) {
-                char c = 0;
-                require(recv(management.socket.s, &c, 1, 0) == 1, "Control disconnected");
-                greeting += c;
-                require(greeting.size() < 4096, "Unexpected management greeting");
+
+        // Helper interne pour démarrer une génération de relais VPN (+ validation DNS/TLS)
+        auto startVpnRelay = [&](const Adapter &vpn, const std::vector<uint32_t> &dns, uint16_t &portOut,
+                                 std::vector<std::string> &targetsOut) {
+            relay = networkJob->spawn(staging.executable.wstring(), {}, true, true);
+            std::string configuration = relayConfiguration(vpn, dns, "www.appigs.univ-avignon.fr", token,
+                                                           options.browserMode ? "university" : "appigs",
+                                                           publicRelay.port);
+            writePipe(relay.input.h, configuration);
+            wipe(configuration);
+            std::string readyLine;
+            for (unsigned attempt = 0; attempt < 32; ++attempt) {
+                readyLine = relay.line(30000);
+                if (!safeRelayDiagnostic(readyLine) && readyLine.rfind("DNS_BIND_FAILURE ", 0) != 0 &&
+                    readyLine.rfind("VPN_FLOW ", 0) != 0 && readyLine != "DNS_UDP_TCP_VALIDATED")
+                    break;
+                // This is generated by our worker, not raw network or management input.
+                std::cout << readyLine << std::endl;
             }
-        }
-        management.exchange(managementToken, "SUCCESS: password is correct", "AUTHENTICATE_CHANNEL");
-        wipe(managementToken);
-        management.exchange("state on", "SUCCESS: real-time state notification set to ON", "ENABLE_STATE");
-        management.exchange("log on all", "SUCCESS: real-time log notification set to ON", "ENABLE_LOG_METADATA");
-        management.exchange("hold off", "SUCCESS: hold flag set to OFF", "DISABLE_HOLD");
-        management.exchange("hold release", "SUCCESS: hold release succeeded", "RELEASE_HOLD");
-        uint32_t localIp = 0;
-        deadline = GetTickCount64() + 120000;
-        bool authSent = false;
-        while (!localIp) {
-            require(!cancelled, "VPN connection cancelled by user");
-            require(GetTickCount64() < deadline, "VPN connection timed out; inspect the sanitized VPN_DIAGNOSTIC");
-            if (options.localManagementTest && authSent && readable(localTestServer.s, 0)) {
-                sockaddr_in peer{}, localAddress{};
-                int size = sizeof(peer);
-                Socket accepted(accept(localTestServer.s, reinterpret_cast<sockaddr *>(&peer), &size));
-                require(accepted.s != INVALID_SOCKET, "Local test accept failed");
-                size = sizeof(localAddress);
-                require(getsockname(accepted.s, reinterpret_cast<sockaddr *>(&localAddress), &size) == 0 &&
-                            tcpOwner(localAddress, peer) == openvpn.pid,
-                        "Local test connection is not from supervised OpenVPN");
-                cleanup();
-                SetConsoleCtrlHandler(consoleHandler, FALSE);
-                std::cout << "RESULT {\"local_management_credentials\":\"accepted\",\"hold_release\":\"passed\","
-                             "\"loopback_connect_pid\":\"verified\",\"university_contacted\":false,"
-                             "\"real_credentials\":false}\n";
-                return 0;
+            if (readyLine == "ERROR: All VPN DNS servers failed; no system-DNS fallback was attempted")
+                throw std::runtime_error("Tunnel DNS resolution failed; inspect DNS_ATTEMPT_FAILED, no fallback used");
+            auto ready = split(readyLine, ' ');
+            require(ready.size() == 3 && ready[0] == "READY",
+                    "Relay could not validate tunnel DNS or bind its listener");
+            auto parsedPort = std::stoul(ready[1]);
+            require(parsedPort > 0 && parsedPort <= 65535, "Invalid proxy port");
+            portOut = static_cast<uint16_t>(parsedPort);
+            std::cout << "PROXY_ENDPOINT port=" << portOut << std::endl;
+            std::cout << "SUPERVISED_PROCESS openvpn_pid=" << openvpn.pid << " relay_pid=" << relay.pid << std::endl;
+            targetsOut = split(ready[2], ',');
+            for (auto &address : targetsOut) {
+                require(defaultInterfaceFor(ipv4(address)) != vpn.index,
+                        "Unbound host traffic would use the VPN; pilot stopped");
+                std::cout << "TARGET_IPV4 " << ipText(ipv4(address)) << " unbound_route_uses_vpn=false\n";
             }
-            // Drain management events even after process exit, otherwise AUTH_FAILED/FATAL can be lost.
-            for (auto &line : management.poll(50)) {
-                auto diagnostic = safeDiagnostic(line);
-                if (!diagnostic.empty()) {
-                    lastDiagnostic = diagnostic;
-                    if (reportedDiagnostics.insert(diagnostic).second)
-                        std::cout << "VPN_EVENT " << diagnostic << std::endl;
+            require(!targetsOut.empty(), "No target address for the tunnel exclusion test");
+            if (options.qualification)
+                physicalControlProbe(ipv4(targetsOut.front()));
+            rejectOtherImageOnTunnel(vpn, ipv4(targetsOut.front()));
+            std::cout << "OTHER_IMAGE_TUNNEL_BIND_DENIED\n";
+            rejectUnauthenticated(portOut);
+            std::cout << "PROXY_UNAUTHENTICATED_REJECTED\n";
+            DWORD status = httpsHead(portOut, token);
+            require(status >= 200 && status < 500 && status != 407, "Unexpected target HTTP response");
+            std::cout << "HTTPS_TLS_VERIFIED status=" << status << " (HEAD only; no student page body collected)\n";
+        };
+
+        std::optional<SessionLifetime> lifetime;
+        bool hasOpenedSession = false;
+        bool userStopped = false;
+        bool expired = false;
+        bool firstGeneration = true;
+        uint16_t port = 0;
+        Credentials queuedCredentials;
+        bool hasQueuedCredentials = false;
+
+        for (;;) {
+            if (cancelled || userStopped || expired)
+                break;
+            if (lifetime && lifetime->expired(GetTickCount64())) {
+                expired = true;
+                break;
+            }
+            // En mode navigateur, après le 1er essai (échec initial ou suspension VPN),
+            // attendre l'action explicite de l'utilisateur avant de créer un nouveau TAP/OpenVPN.
+            if (options.browserMode && !firstGeneration) {
+                auto waited = browser->waitForCredentials(lifetime ? &*lifetime : nullptr, false);
+                if (waited.status == CredentialWaitResult::Status::UserStopped) {
+                    userStopped = true;
+                    break;
                 }
-                pushed.observe(line);
-                if (line.rfind(">HOLD:", 0) == 0) {
-                    management.exchange("hold off", "SUCCESS: hold flag set to OFF", "DISABLE_HOLD");
-                    management.exchange("hold release", "SUCCESS: hold release succeeded", "RELEASE_HOLD");
+                if (waited.status == CredentialWaitResult::Status::SessionExpired) {
+                    expired = true;
+                    break;
                 }
-                if (line == ">PASSWORD:Need 'Auth' username/password") {
-                    if (options.authenticationProbe) {
+                queuedCredentials.username.swap(waited.username);
+                queuedCredentials.password.swap(waited.password);
+                hasQueuedCredentials = true;
+                networkJob = std::make_unique<Job>();
+                tap = std::make_unique<DedicatedTap>(*networkJob, std::filesystem::absolute(options.openvpn),
+                                                     staging.directory);
+                tap->create();
+                firewall.quarantineTunnel(tap->identity);
+                wipe(token);
+                token = randomHex();
+            }
+            firstGeneration = false;
+
+            std::string tunnelLostReason;
+            PushOptions pushed;
+            std::set<std::string> reportedDiagnostics;
+            lastDiagnostic = "INITIALIZATION";
+            port = 0;
+            std::vector<std::string> targets;
+            Adapter vpn;
+            uint32_t gateway = 0;
+            std::vector<uint32_t> dns;
+            uint32_t localIp = 0;
+
+            try {
+                uint16_t managementPort = 0;
+                auto listener = loopbackListener(managementPort);
+                auto managementToken = randomHex();
+                openvpn = networkJob->spawn(
+                    std::filesystem::absolute(options.openvpn).wstring(),
+                    {L"--config", staging.profile.wstring(), L"--dev-node", tap->name, L"--management",
+                     L"127.0.0.1", std::to_wstring(managementPort), L"stdin", L"--management-client",
+                     L"--management-hold", L"--management-query-passwords"},
+                    false);
+                writePipe(openvpn.input.h, managementToken + "\n");
+                openvpn.input.reset();
+                std::cout << "OPENVPN_STARTING (no raw logs are recorded)\n";
+                auto deadline = GetTickCount64() + 30000;
+                sockaddr_in remote{};
+                int remoteLength = sizeof(remote);
+                while (!readable(listener.s, 50)) {
+                    require(!cancelled && openvpn.running() && GetTickCount64() < deadline,
+                            "OpenVPN did not establish its management channel");
+                }
+                management.socket = Socket(accept(listener.s, reinterpret_cast<sockaddr *>(&remote), &remoteLength));
+                require(management.socket.s != INVALID_SOCKET, "Cannot accept OpenVPN control");
+                sockaddr_in local{};
+                int localLength = sizeof(local);
+                require(getsockname(management.socket.s, reinterpret_cast<sockaddr *>(&local), &localLength) == 0,
+                        "Cannot inspect control endpoint");
+                require(tcpOwner(local, remote) == openvpn.pid,
+                        "Management peer is not the supervised OpenVPN process");
+                listener.reset();
+                socketTimeout(management.socket.s, 5000);
+                // The password prompt does not end in a newline. Consume it explicitly before the line protocol.
+                std::string greeting;
+                deadline = GetTickCount64() + 10000;
+                while (greeting.find("ENTER PASSWORD:") == std::string::npos) {
+                    require(GetTickCount64() < deadline, "OpenVPN management authentication prompt missing");
+                    if (readable(management.socket.s, 100)) {
+                        char c = 0;
+                        require(recv(management.socket.s, &c, 1, 0) == 1, "Control disconnected");
+                        greeting += c;
+                        require(greeting.size() < 4096, "Unexpected management greeting");
+                    }
+                }
+                management.exchange(managementToken, "SUCCESS: password is correct", "AUTHENTICATE_CHANNEL");
+                wipe(managementToken);
+                management.exchange("state on", "SUCCESS: real-time state notification set to ON", "ENABLE_STATE");
+                management.exchange("log on all", "SUCCESS: real-time log notification set to ON",
+                                    "ENABLE_LOG_METADATA");
+                management.exchange("hold off", "SUCCESS: hold flag set to OFF", "DISABLE_HOLD");
+                management.exchange("hold release", "SUCCESS: hold release succeeded", "RELEASE_HOLD");
+                deadline = GetTickCount64() + 120000;
+                bool authSent = false;
+                while (!localIp) {
+                    require(!cancelled, "VPN connection cancelled by user");
+                    if (authSent && options.browserMode && browser && browser->wantsStop()) {
+                        userStopped = true;
+                        break;
+                    }
+                    if (lifetime && lifetime->expired(GetTickCount64())) {
+                        expired = true;
+                        break;
+                    }
+                    require(GetTickCount64() < deadline,
+                            "VPN connection timed out; inspect the sanitized VPN_DIAGNOSTIC");
+                    if (options.localManagementTest && authSent && readable(localTestServer.s, 0)) {
+                        sockaddr_in peer{}, localAddress{};
+                        int size = sizeof(peer);
+                        Socket accepted(accept(localTestServer.s, reinterpret_cast<sockaddr *>(&peer), &size));
+                        require(accepted.s != INVALID_SOCKET, "Local test accept failed");
+                        size = sizeof(localAddress);
+                        require(getsockname(accepted.s, reinterpret_cast<sockaddr *>(&localAddress), &size) == 0 &&
+                                    tcpOwner(localAddress, peer) == openvpn.pid,
+                                "Local test connection is not from supervised OpenVPN");
                         cleanup();
                         SetConsoleCtrlHandler(consoleHandler, FALSE);
-                        std::cout << "RESULT "
-                                     "{\"openvpn_management\":\"authenticated\",\"peer_pid\":\"verified\",\"credential_"
-                                     "request\":\"received\",\"credentials_submitted\":false,\"vpn_authentication\":"
-                                     "\"not_tested\"}\n";
+                        std::cout << "RESULT {\"local_management_credentials\":\"accepted\",\"hold_release\":\"passed\","
+                                     "\"loopback_connect_pid\":\"verified\",\"university_contacted\":false,"
+                                     "\"real_credentials\":false}\n";
                         return 0;
                     }
-                    require(!authSent, "Unexpected repeated authentication; restart the session explicitly");
-                    Credentials credentials;
-                    if (browser) {
-                        auto submitted = browser->credentials();
-                        credentials.username.swap(submitted.first);
-                        credentials.password.swap(submitted.second);
-                    } else {
-                        credentials.username = options.localManagementTest
-                                                   ? "myneige-local-protocol-test"
-                                                   : consoleSecret("Identifiant UAPV (saisie masquee) : ");
-                        credentials.password = options.localManagementTest
-                                                   ? randomHex()
-                                                   : consoleSecret("Mot de passe UAPV (saisie masquee) : ");
+                    // Drain management events even after process exit, otherwise AUTH_FAILED/FATAL can be lost.
+                    for (auto &line : management.poll(50)) {
+                        auto diagnostic = safeDiagnostic(line);
+                        if (!diagnostic.empty()) {
+                            lastDiagnostic = diagnostic;
+                            if (reportedDiagnostics.insert(diagnostic).second)
+                                std::cout << "VPN_EVENT " << diagnostic << std::endl;
+                        }
+                        pushed.observe(line);
+                        if (line.rfind(">HOLD:", 0) == 0) {
+                            management.exchange("hold off", "SUCCESS: hold flag set to OFF", "DISABLE_HOLD");
+                            management.exchange("hold release", "SUCCESS: hold release succeeded", "RELEASE_HOLD");
+                        }
+                        if (line == ">PASSWORD:Need 'Auth' username/password") {
+                            if (options.authenticationProbe) {
+                                cleanup();
+                                SetConsoleCtrlHandler(consoleHandler, FALSE);
+                                std::cout << "RESULT "
+                                             "{\"openvpn_management\":\"authenticated\",\"peer_pid\":\"verified\","
+                                             "\"credential_request\":\"received\",\"credentials_submitted\":false,"
+                                             "\"vpn_authentication\":\"not_tested\"}\n";
+                                return 0;
+                            }
+                            require(!authSent, "Unexpected repeated authentication; restart the session explicitly");
+                            Credentials credentials;
+                            if (hasQueuedCredentials) {
+                                credentials.username.swap(queuedCredentials.username);
+                                credentials.password.swap(queuedCredentials.password);
+                                hasQueuedCredentials = false;
+                            } else if (browser) {
+                                auto waited = browser->waitForCredentials(lifetime ? &*lifetime : nullptr, true);
+                                if (waited.status == CredentialWaitResult::Status::UserStopped) {
+                                    userStopped = true;
+                                    break;
+                                }
+                                if (waited.status == CredentialWaitResult::Status::SessionExpired) {
+                                    expired = true;
+                                    break;
+                                }
+                                credentials.username.swap(waited.username);
+                                credentials.password.swap(waited.password);
+                            } else {
+                                credentials.username = options.localManagementTest
+                                                           ? "myneige-local-protocol-test"
+                                                           : consoleSecret("Identifiant UAPV (saisie masquee) : ");
+                                credentials.password = options.localManagementTest
+                                                           ? randomHex()
+                                                           : consoleSecret("Mot de passe UAPV (saisie masquee) : ");
+                            }
+                            auto username = "username \"Auth\" " + managementQuote(credentials.username);
+                            auto password = "password \"Auth\" " + managementQuote(credentials.password);
+                            try {
+                                management.exchange(username, "SUCCESS: 'Auth' username entered", "SUBMIT_USERNAME");
+                                management.exchange(password, "SUCCESS: 'Auth' password entered", "SUBMIT_PASSWORD");
+                            } catch (...) {
+                                wipe(username);
+                                wipe(password);
+                                throw;
+                            }
+                            wipe(username);
+                            wipe(password);
+                            authSent = true;
+                            // Preparer le relais public pendant la negociation distante d'OpenVPN (aucune requete reseau).
+                            if (options.browserMode && publicRelay.port == 0) {
+                                try {
+                                    const auto candidate = publicNetwork();
+                                    if (candidate.luid != tap->identity.luid)
+                                        publicRelay.start(*networkJob, firewall, staging, candidate, token);
+                                } catch (const std::exception &) {
+                                    // Si le réseau physique n'est pas encore prêt, on retentera après CONNECTED.
+                                }
+                            }
+                            deadline = GetTickCount64() + (options.localManagementTest ? 15000 : 90000);
+                        } else if (line.rfind(">PASSWORD:", 0) == 0)
+                            throw std::runtime_error(
+                                "VPN authentication failed or requires an unsupported challenge; no secret was logged");
+                        if (isCipherFailure(line))
+                            throw std::runtime_error("VPN data-cipher negotiation failed");
+                        if (line.rfind(">FATAL:", 0) == 0)
+                            throw std::runtime_error(
+                                "OpenVPN reported a fatal error; check version, driver and profile compatibility");
+                        if (line.rfind(">STATE:", 0) == 0) {
+                            auto state = split(line.substr(7), ',');
+                            if (state.size() >= 4 && state[1] == "CONNECTED" && state[2] == "SUCCESS")
+                                localIp = ipv4(state[3]);
+                        }
+                        wipe(line);
                     }
-                    auto username = "username \"Auth\" " + managementQuote(credentials.username);
-                    auto password = "password \"Auth\" " + managementQuote(credentials.password);
-                    try {
-                        management.exchange(username, "SUCCESS: 'Auth' username entered", "SUBMIT_USERNAME");
-                        management.exchange(password, "SUCCESS: 'Auth' password entered", "SUBMIT_PASSWORD");
-                    } catch (...) {
-                        wipe(username);
-                        wipe(password);
-                        throw;
-                    }
-                    wipe(username);
-                    wipe(password);
-                    authSent = true;
-                    // Preparer le relais public pendant la negociation distante d'OpenVPN (aucune requete reseau).
-                    if (options.browserMode && publicRelay.port == 0)
-                        publicRelay.start(job, firewall, staging, usualNetwork, token);
-                    deadline = GetTickCount64() + (options.localManagementTest ? 15000 : 90000);
-                } else if (line.rfind(">PASSWORD:", 0) == 0)
-                    throw std::runtime_error(
-                        "VPN authentication failed or requires an unsupported challenge; no secret was logged");
-                if (isCipherFailure(line))
-                    throw std::runtime_error("VPN data-cipher negotiation failed");
-                if (line.rfind(">FATAL:", 0) == 0)
-                    throw std::runtime_error(
-                        "OpenVPN reported a fatal error; check version, driver and profile compatibility");
-                if (line.rfind(">STATE:", 0) == 0) {
-                    auto state = split(line.substr(7), ',');
-                    if (state.size() >= 4 && state[1] == "CONNECTED" && state[2] == "SUCCESS")
-                        localIp = ipv4(state[3]);
+                    if (userStopped || expired)
+                        break;
+                    if (!openvpn.running() && !readable(management.socket.s, 0))
+                        throw std::runtime_error("OpenVPN process exited; inspect the sanitized VPN_DIAGNOSTIC");
                 }
-                wipe(line);
-            }
-            if (!openvpn.running() && !readable(management.socket.s, 0))
-                throw std::runtime_error("OpenVPN process exited; inspect the sanitized VPN_DIAGNOSTIC");
-        }
-        std::cout << "VPN_METADATA assigned_ipv4=" << ipText(localIp) << " pushed_dns=";
-        for (size_t i = 0; i < pushed.dns.size(); ++i)
-            std::cout << (i ? "," : "") << ipText(pushed.dns[i]);
-        std::cout << " pushed_gateway=" << (pushed.gateway ? ipText(pushed.gateway) : "unavailable") << std::endl;
-        // CONNECTED may precede completion of Windows duplicate address detection after netsh assignment.
-        // Never open the relay or grant its WFP permit until the address is actually usable for bind().
-        Adapter vpn;
-        auto addressDeadline = GetTickCount64() + 10000;
-        for (;;) {
-            try {
-                vpn = adapterFor(localIp);
-                break;
-            } catch (const std::exception &) {
-                require(!cancelled && openvpn.running() && GetTickCount64() < addressDeadline,
-                        "VPN IPv4 address did not become preferred and usable within 10 seconds");
-                Sleep(25);
-            }
-        }
-        std::cout << "VPN_ADDRESS_PREFERRED\n";
-        reportTransport(openvpn.pid);
-        std::cout << "VPN_INTERFACE index=" << vpn.index << " luid=" << vpn.luid << " guid=" << vpn.guid << std::endl;
-        std::cout << "SESSION_GENERATION id=" << utf8(staging.directory.filename().wstring()) << std::endl;
-        require(vpn.dns.empty(), "Unexpected IPv4 DNS assigned to the VPN interface; host DNS isolation not validated");
-        vpnLuid = vpn.luid;
-        require(vpn.luid == tap.identity.luid && vpn.index == tap.identity.index && vpn.guid == tap.identity.guid &&
-                    vpn.name == tap.identity.name && !baseline.interfaces.count(vpn.luid),
-                "OpenVPN did not use its dedicated quarantined adapter");
-        auto afterConnect = NetworkSnapshot::capture(vpn.luid);
-        verifyNetworkSnapshot(baseline, afterConnect,
-                              "Host routes or DNS changed during VPN setup; pilot aborted before traffic");
-        auto dns = options.dns.empty() ? pushed.dns : options.dns;
-        auto gateway = options.gateway ? options.gateway : pushed.gateway;
-        require(!pushed.unsupportedDnsPolicy, "VPN requires a DNS transport, port or DNSSEC policy not implemented by "
-                                              "this pilot; no downgrade attempted");
-        require(!dns.empty(),
-                "No IPv4 VPN DNS metadata received. Supply a university-verified --dns address; do not guess");
-        require(gateway != 0, "No VPN gateway metadata received. Supply a verified --gateway; do not guess");
-        firewall.allowVpn(staging.executable.wstring(), vpn);
-        route.add(vpn, gateway);
-        staging.allowUserRead();
-        if (options.browserMode) {
-            require(usualNetwork.luid != vpn.luid, "Public network must be distinct from the protected VPN");
-            if (publicRelay.port == 0)
-                publicRelay.start(job, firewall, staging, usualNetwork, token);
-            firewall.allowBrowserProxy(staging.executable.wstring(), publicRelay.port);
-            std::cout << "PUBLIC_RELAY_READY interface=" << usualNetwork.index << " source=" << ipText(usualNetwork.address)
-                      << " protected_services=VPN public_services=usual_network" << std::endl;
-        }
-        relay = job.spawn(staging.executable.wstring(), {}, true, true);
-        std::string configuration = relayConfiguration(vpn, dns, "www.appigs.univ-avignon.fr", token,
-            options.browserMode ? "university" : "appigs", publicRelay.port);
-        writePipe(relay.input.h, configuration);
-        wipe(configuration);
-        std::string readyLine;
-        for (unsigned attempt = 0; attempt < 32; ++attempt) {
-            readyLine = relay.line(30000);
-            if (!safeRelayDiagnostic(readyLine) && readyLine.rfind("DNS_BIND_FAILURE ", 0) != 0 &&
-                readyLine.rfind("VPN_FLOW ", 0) != 0 && readyLine != "DNS_UDP_TCP_VALIDATED")
-                break;
-            // This is generated by our worker, not raw network or management input.
-            std::cout << readyLine << std::endl;
-        }
-        if (readyLine == "ERROR: All VPN DNS servers failed; no system-DNS fallback was attempted")
-            throw std::runtime_error("Tunnel DNS resolution failed; inspect DNS_ATTEMPT_FAILED, no fallback used");
-        auto ready = split(readyLine, ' ');
-        require(ready.size() == 3 && ready[0] == "READY", "Relay could not validate tunnel DNS or bind its listener");
-        auto parsedPort = std::stoul(ready[1]);
-        require(parsedPort > 0 && parsedPort <= 65535, "Invalid proxy port");
-        auto port = static_cast<uint16_t>(parsedPort);
-        std::cout << "PROXY_ENDPOINT port=" << port << std::endl;
-        std::cout << "SUPERVISED_PROCESS openvpn_pid=" << openvpn.pid << " relay_pid=" << relay.pid << std::endl;
-        auto targets = split(ready[2], ',');
-        for (auto &address : targets) {
-            require(defaultInterfaceFor(ipv4(address)) != vpn.index,
-                    "Unbound host traffic would use the VPN; pilot stopped");
-            std::cout << "TARGET_IPV4 " << ipText(ipv4(address)) << " unbound_route_uses_vpn=false\n";
-        }
-        require(!targets.empty(), "No target address for the tunnel exclusion test");
-        if (options.qualification)
-            physicalControlProbe(ipv4(targets.front()));
-        rejectOtherImageOnTunnel(vpn, ipv4(targets.front()));
-        std::cout << "OTHER_IMAGE_TUNNEL_BIND_DENIED\n";
-        rejectUnauthenticated(port);
-        std::cout << "PROXY_UNAUTHENTICATED_REJECTED\n";
-        DWORD status = httpsHead(port, token);
-        require(status >= 200 && status < 500 && status != 407, "Unexpected target HTTP response");
-        std::cout << "HTTPS_TLS_VERIFIED status=" << status << " (HEAD only; no student page body collected)\n";
-        if (browser)
-            browser->ready(firewall, port, token);
-        std::cout << "STARTUP_VPN_READY elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
-        if (options.qualification) {
-            // Remove only our own low-priority tunnel route. Host connectivity is never disabled.
-            route.remove();
-            bool denied = false;
-            try {
-                denied = httpsHead(port, token) >= 500;
-            } catch (const std::exception &) {
-                denied = true;
-            }
-            require(denied, "Request succeeded without the owned VPN route");
-            std::cout << "OWNED_ROUTE_LOSS_REQUEST_BLOCKED" << std::endl;
-            route.add(vpn, gateway);
-            auto recoveredStatus = httpsHead(port, token);
-            require(recoveredStatus >= 200 && recoveredStatus < 500 && recoveredStatus != 407,
-                    "Request did not recover after restoring the owned route");
-            std::cout << "OWNED_ROUTE_RESTORED_HTTPS status=" << recoveredStatus << std::endl;
-        }
-        std::cout << "READY_FOR_CAPTURE duration_seconds=" << options.seconds << ". Ctrl+C stops the session.\n";
-        SessionLifetime lifetime(GetTickCount64(), options.seconds);
-        bool userStopped = false;
-        auto nextProbe = GetTickCount64() + 5000;
-        while (!cancelled && !lifetime.expired(GetTickCount64())) {
-            if (browser && browser->wantsStop()) {
-                userStopped = true;
-                break;
-            }
-            for (unsigned n = 0; n < 64; ++n) {
-                auto output = relay.pollLine();
-                if (output.empty())
+                if (userStopped || expired) {
+                    stopNetwork();
                     break;
-                if (output.rfind("VPN_FLOW ", 0) == 0 || output.rfind("FLOW ", 0) == 0 || output == "REQUEST_FAILED" || safeRelayDiagnostic(output))
-                    std::cout << output << std::endl;
-            }
-            if (options.browserMode) {
-                for (unsigned n = 0; n < 64; ++n) {
-                    const auto output = publicRelay.child.pollLine();
-                    if (output.empty()) break;
-                    if (output.rfind("PUBLIC_FLOW ", 0) == 0 || safeRelayDiagnostic(output)) std::cout << output << std::endl;
                 }
-                require(publicRelay.child.running(), "Public relay exited; session stopped without fallback");
-            }
-            require(openvpn.running() && relay.running(), "A supervised network process exited");
-            auto current = adapterFor(localIp);
-            require(current.dns.empty(), "VPN interface DNS changed; session blocked");
-            require(current.luid == vpn.luid && current.index == vpn.index && current.guid == vpn.guid &&
-                        current.name == vpn.name,
-                    "VPN identity changed");
-            auto snapshot = NetworkSnapshot::capture(vpn.luid);
-            verifyNetworkSnapshot(baseline, snapshot, "Host network changed; session blocked");
-            for (auto &address : targets)
-                require(defaultInterfaceFor(ipv4(address)) != vpn.index,
-                        "Host would fall back to VPN; session blocked");
-            for (auto &line : management.poll(200)) {
-                if (line.rfind(">STATE:", 0) == 0) {
-                    auto state = split(line.substr(7), ',');
-                    if (state.size() > 1 && state[1] != "CONNECTED")
-                        throw std::runtime_error("Tunnel left CONNECTED; restart required, no reconnection fallback");
-                }
-                if (line.rfind(">PASSWORD:", 0) == 0 || line.rfind(">FATAL:", 0) == 0)
-                    throw std::runtime_error("Tunnel requires renewed authentication or failed");
-                wipe(line);
-            }
-            // Une prolongation n'est acceptée qu'avant l'échéance et après
-            // les contrôles de santé du tunnel ; elle ne reconnecte rien.
-            if (browser) {
-                if (browser->extendRequested) {
-                    browser->extendRequested = false;
-                    if (lifetime.extend(GetTickCount64())) {
-                        browser->send("SESSION_EXTENDED\n");
-                        std::cout << "SESSION_EXTENDED duration_seconds=" << browserSessionSeconds << std::endl;
+                std::cout << "VPN_METADATA assigned_ipv4=" << ipText(localIp) << " pushed_dns=";
+                for (size_t i = 0; i < pushed.dns.size(); ++i)
+                    std::cout << (i ? "," : "") << ipText(pushed.dns[i]);
+                std::cout << " pushed_gateway=" << (pushed.gateway ? ipText(pushed.gateway) : "unavailable")
+                          << std::endl;
+                // CONNECTED may precede completion of Windows duplicate address detection after netsh assignment.
+                // Never open the relay or grant its WFP permit until the address is actually usable for bind().
+                auto addressDeadline = GetTickCount64() + 10000;
+                for (;;) {
+                    try {
+                        vpn = adapterFor(localIp);
+                        break;
+                    } catch (const std::exception &) {
+                        require(!cancelled && openvpn.running() && GetTickCount64() < addressDeadline,
+                                "VPN IPv4 address did not become preferred and usable within 10 seconds");
+                        Sleep(25);
                     }
                 }
+                std::cout << "VPN_ADDRESS_PREFERRED\n";
+                reportTransport(openvpn.pid);
+                std::cout << "VPN_INTERFACE index=" << vpn.index << " luid=" << vpn.luid << " guid=" << vpn.guid
+                          << std::endl;
+                std::cout << "SESSION_GENERATION id=" << utf8(staging.directory.filename().wstring()) << std::endl;
+                require(vpn.dns.empty(),
+                        "Unexpected IPv4 DNS assigned to the VPN interface; host DNS isolation not validated");
+                require(vpn.luid == tap->identity.luid && vpn.index == tap->identity.index &&
+                            vpn.guid == tap->identity.guid && vpn.name == tap->identity.name,
+                        "OpenVPN did not use its dedicated quarantined adapter");
+                if (!options.browserMode) {
+                    require(!baseline.interfaces.count(vpn.luid), "OpenVPN did not use its dedicated quarantined adapter");
+                    auto afterConnect = NetworkSnapshot::capture(vpn.luid);
+                    verifyNetworkSnapshot(baseline, afterConnect,
+                                          "Host routes or DNS changed during VPN setup; pilot aborted before traffic");
+                } else {
+                    require(!hasUnexpectedVpnDefaultRoute(vpn.luid, route),
+                            "VPN unexpectedly installed a default route; session aborted");
+                }
+                dns = options.dns.empty() ? pushed.dns : options.dns;
+                gateway = options.gateway ? options.gateway : pushed.gateway;
+                require(!pushed.unsupportedDnsPolicy,
+                        "VPN requires a DNS transport, port or DNSSEC policy not implemented by "
+                        "this pilot; no downgrade attempted");
+                require(!dns.empty(),
+                        "No IPv4 VPN DNS metadata received. Supply a university-verified --dns address; do not guess");
+                require(gateway != 0, "No VPN gateway metadata received. Supply a verified --gateway; do not guess");
+                firewall.allowVpn(staging.executable.wstring(), vpn);
+                route.add(vpn, gateway);
+                staging.allowUserRead();
+                if (options.browserMode) {
+                    const auto usualNetwork = publicNetwork();
+                    require(usualNetwork.luid != vpn.luid, "Public network must be distinct from the protected VPN");
+                    if (!publicRelay.matches(usualNetwork)) {
+                        publicRelay.stop(firewall, staging.executable.wstring());
+                        publicRelay.start(*networkJob, firewall, staging, usualNetwork, token);
+                    }
+                    firewall.allowBrowserProxy(staging.executable.wstring(), publicRelay.port);
+                    std::cout << "PUBLIC_RELAY_READY interface=" << usualNetwork.index
+                              << " source=" << ipText(usualNetwork.address)
+                              << " protected_services=VPN public_services=usual_network" << std::endl;
+                }
+                startVpnRelay(vpn, dns, port, targets);
+                if (browser) {
+                    if (!hasOpenedSession) {
+                        browser->ready(firewall, port, token);
+                        hasOpenedSession = true;
+                        std::cout << "STARTUP_VPN_READY elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
+                    } else {
+                        browser->reconnected(firewall, port, token);
+                        std::cout << "VPN_SESSION_RECONNECTED" << std::endl;
+                    }
+                } else {
+                    std::cout << "STARTUP_VPN_READY elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
+                }
+            } catch (const std::exception &error) {
+                wipe(queuedCredentials.username);
+                wipe(queuedCredentials.password);
+                hasQueuedCredentials = false;
+                if (!options.browserMode || !browser || !browser->child.running() || cancelled)
+                    throw;
+                DWORD processCode = 0;
+                if (openvpn.process.h)
+                    GetExitCodeProcess(openvpn.process.h, &processCode);
+                const auto reason = classifyConnectionError(lastDiagnostic, error.what());
+                std::cout << "VPN_CONNECT_RETRYABLE reason=" << reason << " diagnostic=" << lastDiagnostic
+                          << " process_code=" << processCode << std::endl;
+                firewall.revokeBrowserProxy(browser->executable.wstring());
+                stopNetwork();
+                browser->connectFailed(reason);
+                continue;
+            }
+
+            if (options.qualification) {
+                // Remove only our own low-priority tunnel route. Host connectivity is never disabled.
+                route.remove();
+                bool denied = false;
+                try {
+                    denied = httpsHead(port, token) >= 500;
+                } catch (const std::exception &) {
+                    denied = true;
+                }
+                require(denied, "Request succeeded without the owned VPN route");
+                std::cout << "OWNED_ROUTE_LOSS_REQUEST_BLOCKED" << std::endl;
+                route.add(vpn, gateway);
+                auto recoveredStatus = httpsHead(port, token);
+                require(recoveredStatus >= 200 && recoveredStatus < 500 && recoveredStatus != 407,
+                        "Request did not recover after restoring the owned route");
+                std::cout << "OWNED_ROUTE_RESTORED_HTTPS status=" << recoveredStatus << std::endl;
+            }
+            if (!lifetime)
+                lifetime.emplace(GetTickCount64(), options.seconds);
+            std::cout << "READY_FOR_CAPTURE duration_seconds=" << options.seconds << ". Ctrl+C stops the session.\n";
+            auto nextProbe = GetTickCount64() + 5000;
+            TapHealthTracker tapHealth;
+            PhysicalOutageTracker physicalOutage;
+            unsigned relayRestarts = 0;
+            uint64_t nextPublicRetryAt = 0;
+
+            while (!cancelled && !lifetime->expired(GetTickCount64())) {
+                if (browser && browser->wantsStop()) {
+                    userStopped = true;
+                    break;
+                }
+                for (unsigned n = 0; n < 64; ++n) {
+                    if (!relay.running())
+                        break;
+                    try {
+                        auto output = relay.pollLine();
+                        if (output.empty())
+                            break;
+                        if (output.rfind("VPN_FLOW ", 0) == 0 || output.rfind("FLOW ", 0) == 0 ||
+                            output == "REQUEST_FAILED" || safeRelayDiagnostic(output))
+                            std::cout << output << std::endl;
+                    } catch (const std::exception &) {
+                        break;
+                    }
+                }
+                if (options.browserMode && publicRelay.port != 0) {
+                    for (unsigned n = 0; n < 64; ++n) {
+                        if (!publicRelay.child.running())
+                            break;
+                        try {
+                            const auto output = publicRelay.child.pollLine();
+                            if (output.empty())
+                                break;
+                            if (output.rfind("PUBLIC_FLOW ", 0) == 0 || safeRelayDiagnostic(output))
+                                std::cout << output << std::endl;
+                        } catch (const std::exception &) {
+                            break;
+                        }
+                    }
+                }
+
+                // Mode console / qualification : comportement strict inchangé.
+                if (!options.browserMode) {
+                    require(openvpn.running() && relay.running(), "A supervised network process exited");
+                    auto current = adapterFor(localIp);
+                    require(current.dns.empty(), "VPN interface DNS changed; session blocked");
+                    require(current.luid == vpn.luid && current.index == vpn.index && current.guid == vpn.guid &&
+                                current.name == vpn.name,
+                            "VPN identity changed");
+                    auto snapshot = NetworkSnapshot::capture(vpn.luid);
+                    verifyNetworkSnapshot(baseline, snapshot, "Host network changed; session blocked");
+                    for (auto &address : targets)
+                        require(defaultInterfaceFor(ipv4(address)) != vpn.index,
+                                "Host would fall back to VPN; session blocked");
+                    for (auto &line : management.poll(200)) {
+                        if (line.rfind(">STATE:", 0) == 0) {
+                            auto state = split(line.substr(7), ',');
+                            if (state.size() > 1 && state[1] != "CONNECTED")
+                                throw std::runtime_error(
+                                    "Tunnel left CONNECTED; restart required, no reconnection fallback");
+                        }
+                        if (line.rfind(">PASSWORD:", 0) == 0 || line.rfind(">FATAL:", 0) == 0)
+                            throw std::runtime_error("Tunnel requires renewed authentication or failed");
+                        wipe(line);
+                    }
+                    if (GetTickCount64() >= nextProbe) {
+                        auto probeStatus = httpsHead(port, token);
+                        require(probeStatus >= 200 && probeStatus < 500 && probeStatus != 407,
+                                "Repeated HTTPS probe failed");
+                        std::cout << "HTTPS_PROBE status=" << probeStatus << "\n";
+                        nextProbe = GetTickCount64() + 5000;
+                    }
+                    continue;
+                }
+
+                // Mode navigateur : résilience micro-coupures + suspension fail-closed sur perte réelle.
                 const auto now = GetTickCount64();
-                if (lifetime.warn(now))
-                    browser->send("SESSION_WARNING " + std::to_string(lifetime.remainingSeconds(now)) + "\n");
+                try {
+                    for (auto &line : management.poll(200)) {
+                        auto diagnostic = safeDiagnostic(line);
+                        if (!diagnostic.empty())
+                            lastDiagnostic = diagnostic;
+                        if (line.rfind(">STATE:", 0) == 0) {
+                            auto state = split(line.substr(7), ',');
+                            if (state.size() > 1 && state[1] != "CONNECTED")
+                                tunnelLostReason = "TUNNEL_LOST";
+                        }
+                        if (line.rfind(">PASSWORD:", 0) == 0 || line.rfind(">FATAL:", 0) == 0)
+                            tunnelLostReason = "TUNNEL_LOST";
+                        wipe(line);
+                    }
+                } catch (const std::exception &) {
+                    tunnelLostReason = "TUNNEL_LOST";
+                }
+                if (!tunnelLostReason.empty() || !openvpn.running()) {
+                    if (tunnelLostReason.empty())
+                        tunnelLostReason = "TUNNEL_LOST";
+                    break;
+                }
+
+                // Contrôle de l'identité TAP (tolérance courte sur indisponibilité API transitoire,
+                // suspension immédiate sur altération d'identité ou DNS).
+                bool tapHealthyNow = false;
+                try {
+                    auto current = adapterFor(localIp);
+                    if (!current.dns.empty() || current.luid != vpn.luid || current.index != vpn.index ||
+                        current.guid != vpn.guid || current.name != vpn.name) {
+                        tapHealth.onIdentityViolation();
+                        tunnelLostReason = "IDENTITY_CHANGED";
+                        break;
+                    }
+                    tapHealth.onHealthy();
+                    tapHealthyNow = true;
+                } catch (const std::exception &) {
+                    if (tapHealth.onLookupFailed(now) == TapHealthTracker::Action::Suspend) {
+                        tunnelLostReason = "TUNNEL_LOST";
+                        break;
+                    }
+                    route.remove();
+                }
+
+                if (tapHealthyNow && hasUnexpectedVpnDefaultRoute(vpn.luid, route)) {
+                    tunnelLostReason = "IDENTITY_CHANGED";
+                    break;
+                }
+
+                // Contrôle de la route physique par défaut : en micro-coupure, retirer temporairement
+                // la route TAP (métrique 60000) pour garantir l'isolation sans tuer la session.
+                bool physicalUp = tapHealthyNow && hasPreferredPhysicalDefaultRoute(vpn.luid);
+                if (physicalUp) {
+                    try {
+                        if (!route.created)
+                            route.add(vpn, gateway);
+                        for (auto &address : targets) {
+                            if (defaultInterfaceFor(ipv4(address)) == vpn.index) {
+                                physicalUp = false;
+                                break;
+                            }
+                        }
+                    } catch (const std::exception &) {
+                        physicalUp = false;
+                    }
+                }
+
+                if (!physicalUp) {
+                    route.remove();
+                    if (publicRelay.port != 0) {
+                        try {
+                            if (relay.running())
+                                writePipe(relay.input.h, "PUBLIC_PORT 0\n");
+                        } catch (...) {
+                        }
+                        publicRelay.stop(firewall, staging.executable.wstring());
+                    }
+                    const auto missing = physicalOutage.onMissing(now);
+                    if (missing.justStarted)
+                        std::cout << "NETWORK_PHYSICAL_OUTAGE_DETECTED route_suspended=true" << std::endl;
+                    if (missing.notifyPaused)
+                        browser->state("NETWORK_PAUSED");
+                } else {
+                    const auto recovered = physicalOutage.onPresent();
+                    if (recovered.recovered) {
+                        std::cout << "NETWORK_MICRO_OUTAGE_RECOVERED" << std::endl;
+                        if (recovered.clearPausedNotice)
+                            browser->state("READY");
+                    }
+                    // Maintenir ou faire tourner le relais public sur l'interface physique courante,
+                    // sans jamais interrompre le tunnel VPN.
+                    if (relay.running() && now >= nextPublicRetryAt) {
+                        try {
+                            const auto candidate = publicNetwork();
+                            if (candidate.luid != vpn.luid && !publicRelay.matches(candidate)) {
+                                try {
+                                    writePipe(relay.input.h, "PUBLIC_PORT 0\n");
+                                } catch (...) {
+                                }
+                                publicRelay.stop(firewall, staging.executable.wstring());
+                                publicRelay.start(*networkJob, firewall, staging, candidate, token);
+                                firewall.allowBrowserProxy(staging.executable.wstring(), publicRelay.port);
+                                writePipe(relay.input.h, "PUBLIC_PORT " + std::to_string(publicRelay.port) + "\n");
+                                std::cout << "PUBLIC_RELAY_ROTATED interface=" << candidate.index
+                                          << " source=" << ipText(candidate.address) << std::endl;
+                            }
+                        } catch (const std::exception &) {
+                            if (publicRelay.port != 0 && !publicRelay.child.running()) {
+                                try {
+                                    writePipe(relay.input.h, "PUBLIC_PORT 0\n");
+                                } catch (...) {
+                                }
+                                publicRelay.stop(firewall, staging.executable.wstring());
+                            }
+                            nextPublicRetryAt = now + 2000;
+                        }
+                    }
+                }
+
+                // Panne isolée du relais VPN alors que le tunnel OpenVPN et le TAP sont sains :
+                // tentative de relance propre avec nouveau secret et mise à jour du proxy Electron.
+                if (!relay.running()) {
+                    if (physicalUp && tapHealthyNow && relayRestarts < maxRelayAutoRestarts) {
+                        ++relayRestarts;
+                        try {
+                            firewall.revokeBrowserProxy(browser->executable.wstring());
+                            relay.stop();
+                            wipe(token);
+                            token = randomHex();
+                            const auto candidate = publicNetwork();
+                            require(candidate.luid != vpn.luid, "Public network must be distinct from VPN");
+                            publicRelay.stop(firewall, staging.executable.wstring());
+                            publicRelay.start(*networkJob, firewall, staging, candidate, token);
+                            firewall.allowBrowserProxy(staging.executable.wstring(), publicRelay.port);
+                            startVpnRelay(vpn, dns, port, targets);
+                            browser->reconnected(firewall, port, token);
+                            std::cout << "VPN_RELAY_RECOVERED attempt=" << relayRestarts << std::endl;
+                        } catch (const std::exception &) {
+                            tunnelLostReason = "TUNNEL_LOST";
+                            break;
+                        }
+                    } else {
+                        tunnelLostReason = "TUNNEL_LOST";
+                        break;
+                    }
+                }
+
+                // Une prolongation n'est acceptée qu'avant l'échéance et après
+                // les contrôles de santé du tunnel ; elle ne reconnecte rien.
+                if (browser) {
+                    if (browser->extendRequested) {
+                        browser->extendRequested = false;
+                        if (!physicalOutage.active && lifetime->extend(GetTickCount64())) {
+                            browser->send("SESSION_EXTENDED\n");
+                            std::cout << "SESSION_EXTENDED duration_seconds=" << browserSessionSeconds << std::endl;
+                        }
+                    }
+                    const auto checkNow = GetTickCount64();
+                    if (lifetime->warn(checkNow))
+                        browser->send("SESSION_WARNING " + std::to_string(lifetime->remainingSeconds(checkNow)) +
+                                      "\n");
+                }
             }
-            if (!browser && GetTickCount64() >= nextProbe) {
-                auto probeStatus = httpsHead(port, token);
-                require(probeStatus >= 200 && probeStatus < 500 && probeStatus != 407, "Repeated HTTPS probe failed");
-                std::cout << "HTTPS_PROBE status=" << probeStatus << "\n";
-                nextProbe = GetTickCount64() + 5000;
+
+            if (options.browserMode && !tunnelLostReason.empty() && !cancelled && !userStopped &&
+                !(lifetime && lifetime->expired(GetTickCount64()))) {
+                // Perte réelle du tunnel : verrouillage fail-closed immédiat, fenêtres conservées
+                // sous quarantaine WFP, attente d'une reconnexion explicite (nouvelle génération).
+                std::cout << "VPN_SESSION_SUSPENDED reason=" << tunnelLostReason << std::endl;
+                firewall.revokeBrowserProxy(browser->executable.wstring());
+                stopNetwork();
+                browser->vpnSuspended(tunnelLostReason);
+                continue;
             }
+            if (lifetime && lifetime->expired(GetTickCount64()))
+                expired = true;
+            break;
         }
+
         if (options.crashAfterProbes) {
             std::cout << "CONTROLLED_CONTROLLER_CRASH exit=86" << std::endl;
             TerminateProcess(GetCurrentProcess(), 86);
             ExitProcess(86);
         }
-        const bool expired = browser && !cancelled && !userStopped && lifetime.expired(GetTickCount64());
-        if (expired) {
+        if (options.browserMode && expired && !cancelled && !userStopped) {
             // Le formulaire local reste confiné pendant l'explication de fin.
             firewall.revokeBrowserProxy(browser->executable.wstring());
             browser->send("SESSION_EXPIRED\n");
@@ -974,10 +1310,10 @@ int connectSession(const Options &options) {
             std::cout << "SESSION_EXPIRED\n";
             // Garder WFP, le job Electron et le pipe jusqu'à la fermeture du
             // seul écran local. Une perte du contrôleur conserve l'arrêt forcé.
-            while (!cancelled && !browser->wantsStop()) Sleep(200);
-        } else {
+            while (!cancelled && !browser->wantsStop())
+                Sleep(200);
+        } else if (!options.browserMode) {
             // Controlled tunnel loss. The relay remains quarantined while testing its failure response.
-            if (browser) browser->stop();
             openvpn.stop();
             bool blocked = false;
             try {
@@ -1000,17 +1336,53 @@ int connectSession(const Options &options) {
         }
         success = true;
         cleanup();
-        auto restored = NetworkSnapshot::capture();
-        verifyNetworkSnapshot(baseline, restored,
-                              "Host network restoration differs from baseline; inspect before continuing");
+        if (!options.browserMode) {
+            auto restored = NetworkSnapshot::capture();
+            verifyNetworkSnapshot(baseline, restored,
+                                  "Host network restoration differs from baseline; inspect before continuing");
+        }
         std::cout << "RESULT "
-                     "{\"live_https\":true,\"proxy_auth\":true,\"tunnel_loss_blocked\":"
-                  << (expired ? "null" : "true") << ",\"relay_loss_blocked\":" << (expired ? "null" : "true")
-                  << ",\"other_image_tunnel_bind_blocked\":true,\"packet_capture\":\"manual_required\","
+                     "{\"live_https\":"
+                  << ((!options.browserMode || hasOpenedSession) ? "true" : "false")
+                  << ",\"proxy_auth\":" << ((!options.browserMode || hasOpenedSession) ? "true" : "false")
+                  << ",\"tunnel_loss_blocked\":" << ((expired || options.browserMode) ? "null" : "true")
+                  << ",\"relay_loss_blocked\":" << ((expired || options.browserMode) ? "null" : "true")
+                  << ",\"other_image_tunnel_bind_blocked\":"
+                  << ((!options.browserMode || hasOpenedSession) ? "true" : "false")
+                  << ",\"packet_capture\":\"manual_required\","
                      "\"electron\":\""
                   << (options.browserMode ? "pilot_started" : "not_used")
                   << "\",\"feasibility\":"
                      "\"not_yet_certified\"}\n";
+    } catch (const std::exception &error) {
+        DWORD processCode = 0;
+        if (openvpn.process.h)
+            GetExitCodeProcess(openvpn.process.h, &processCode);
+        std::cout << "VPN_DIAGNOSTIC " << lastDiagnostic << " process_code=" << processCode << std::endl;
+        const bool userCancelled = std::string(error.what()) == "Cancelled in browser";
+        if (options.browserMode && !userCancelled && !cancelled && browser && browser->child.running()) {
+            const auto code = classifyFatalError(error.what());
+            std::cout << "FATAL_ERROR_SHOWN code=" << code << std::endl;
+            try {
+                if (firewall.owns)
+                    firewall.revokeBrowserProxy(browser->executable.wstring());
+                stopNetwork();
+                browser->fatalError(code);
+                while (!cancelled && !browser->wantsStop())
+                    Sleep(200);
+                cleanup();
+                SetConsoleCtrlHandler(consoleHandler, FALSE);
+                return 0;
+            } catch (...) {
+            }
+        }
+        try {
+            cleanup();
+        } catch (...) {
+            std::cerr << "Cleanup incomplete: persistent WFP protection retained; run cleanup before retrying.\n";
+        }
+        SetConsoleCtrlHandler(consoleHandler, FALSE);
+        throw;
     } catch (...) {
         DWORD processCode = 0;
         if (openvpn.process.h)
@@ -1025,7 +1397,6 @@ int connectSession(const Options &options) {
         throw;
     }
     SetConsoleCtrlHandler(consoleHandler, FALSE);
-    static_cast<void>(vpnLuid);
     return success ? 0 : 1;
 }
 int publicNetworkTest() {

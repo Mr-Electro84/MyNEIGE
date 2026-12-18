@@ -95,6 +95,47 @@ uint32_t defaultInterfaceFor(uint32_t destination) {
     wincheck(GetBestRoute2(nullptr, 0, nullptr, &address, 0, &route, &source), "GetBestRoute2");
     return route.InterfaceIndex;
 }
+bool hasPreferredPhysicalDefaultRoute(uint64_t vpnLuid) {
+    MIB_IPINTERFACE_ROW vpnIface{};
+    InitializeIpInterfaceEntry(&vpnIface);
+    vpnIface.Family = AF_INET;
+    vpnIface.InterfaceLuid.Value = vpnLuid;
+    const uint64_t vpnEffectiveMetric =
+        (GetIpInterfaceEntry(&vpnIface) == NO_ERROR ? uint64_t(vpnIface.Metric) : 0ULL) + uint64_t(RouteMetric);
+    PMIB_IPFORWARD_TABLE2 raw = nullptr;
+    if (GetIpForwardTable2(AF_INET, &raw) != NO_ERROR || !raw)
+        return false;
+    std::unique_ptr<MIB_IPFORWARD_TABLE2, decltype(&FreeMibTable)> table(raw, FreeMibTable);
+    for (ULONG i = 0; i < table->NumEntries; ++i) {
+        const auto &candidate = table->Table[i];
+        if (candidate.DestinationPrefix.PrefixLength != 0 || candidate.InterfaceLuid.Value == vpnLuid)
+            continue;
+        MIB_IPINTERFACE_ROW other{};
+        InitializeIpInterfaceEntry(&other);
+        other.Family = AF_INET;
+        other.InterfaceLuid = candidate.InterfaceLuid;
+        if (GetIpInterfaceEntry(&other) == NO_ERROR &&
+            uint64_t(candidate.Metric) + other.Metric < vpnEffectiveMetric)
+            return true;
+    }
+    return false;
+}
+bool hasUnexpectedVpnDefaultRoute(uint64_t vpnLuid, const OwnedRoute &owned) {
+    PMIB_IPFORWARD_TABLE2 raw = nullptr;
+    wincheck(GetIpForwardTable2(AF_INET, &raw), "Inspect VPN default routes");
+    std::unique_ptr<MIB_IPFORWARD_TABLE2, decltype(&FreeMibTable)> table(raw, FreeMibTable);
+    for (ULONG i = 0; i < table->NumEntries; ++i) {
+        const auto &candidate = table->Table[i];
+        if (candidate.InterfaceLuid.Value != vpnLuid || candidate.DestinationPrefix.PrefixLength != 0)
+            continue;
+        const bool matchesOwned = owned.created && candidate.Metric == owned.row.Metric &&
+                                  candidate.NextHop.Ipv4.sin_addr.S_un.S_addr ==
+                                      owned.row.NextHop.Ipv4.sin_addr.S_un.S_addr;
+        if (!matchesOwned)
+            return true;
+    }
+    return false;
+}
 Adapter publicNetwork() {
     // Lecture de la route habituelle avant l'installation du tunnel MyNEIGE.
     // Cette destination sert uniquement au calcul de route : aucun paquet envoyé.
@@ -506,7 +547,7 @@ void removeOwnedTap(Job &job, const std::filesystem::path &tool, const std::wstr
             "Dedicated adapter deletion failed; WFP protection retained");
     child.stop();
 }
-void recoverStaging() {
+void recoverStaging(bool preserveRuntimeCaches) {
     auto root = protectedRoot();
     if (!std::filesystem::exists(root))
         return;
@@ -515,6 +556,8 @@ void recoverStaging() {
         auto name = entry.path().filename().wstring();
         if (name.size() == 70 && name.substr(0, 6) == L"cache-" &&
             name.find_first_not_of(L"0123456789abcdef", 6) == std::wstring::npos) {
+            if (preserveRuntimeCaches)
+                continue;
             verifyProtectedDirectory(entry.path());
             removeProtectedTree(entry.path() / L"browser", entry.path(), true);
             DeleteFileW((entry.path() / L"complete.txt").c_str());
@@ -629,16 +672,18 @@ void Firewall::install(const std::wstring &executable, const Adapter *vpn) {
             source.conditionValue.type = FWP_UINT32;
             source.conditionValue.uint32 = vpn->address;
             if (vpn->address)
-                addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_PERMIT, 15, {condition, iface, source},
-                          L"Relay only through its VPN source/interface");
-            addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, 2, {iface},
-                      L"Other processes denied on MyNEIGE tunnel IPv4");
-            addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWP_ACTION_BLOCK, 2, {iface},
-                      L"All IPv6 denied on MyNEIGE tunnel");
+                vpnFilterIds.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_PERMIT, 15,
+                                                 {condition, iface, source},
+                                                 L"Relay only through its VPN source/interface"));
+            vpnFilterIds.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, 2, {iface},
+                                             L"Other processes denied on MyNEIGE tunnel IPv4"));
+            vpnFilterIds.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWP_ACTION_BLOCK, 2, {iface},
+                                             L"All IPv6 denied on MyNEIGE tunnel"));
         }
         wincheck(FwpmTransactionCommit0(engine), "Commit WFP policy");
         owns = true;
     } catch (...) {
+        vpnFilterIds.clear();
         FwpmTransactionAbort0(engine);
         throw;
     }
@@ -647,14 +692,16 @@ void Firewall::quarantineTunnel(const Adapter &vpn) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
     require(owns && vpn.luid, "Session firewall must precede tunnel quarantine");
     wincheck(FwpmTransactionBegin0(engine, 0), "Begin WFP tunnel quarantine transaction");
+    std::vector<uint64_t> added;
     try {
         uint64_t luid = vpn.luid;
         auto iface = interfaceCondition(&luid);
-        addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, 2, {iface},
-                  L"Other processes denied on MyNEIGE tunnel IPv4");
-        addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWP_ACTION_BLOCK, 2, {iface},
-                  L"All IPv6 denied on MyNEIGE tunnel");
+        added.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, 2, {iface},
+                                  L"Other processes denied on MyNEIGE tunnel IPv4"));
+        added.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWP_ACTION_BLOCK, 2, {iface},
+                                  L"All IPv6 denied on MyNEIGE tunnel"));
         wincheck(FwpmTransactionCommit0(engine), "Commit WFP tunnel quarantine");
+        vpnFilterIds.insert(vpnFilterIds.end(), added.begin(), added.end());
     } catch (...) {
         FwpmTransactionAbort0(engine);
         throw;
@@ -672,33 +719,87 @@ void Firewall::allowVpn(const std::wstring &executable, const Adapter &vpn) {
         source.matchType = FWP_MATCH_EQUAL;
         source.conditionValue.type = FWP_UINT32;
         source.conditionValue.uint32 = vpn.address;
-        addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_PERMIT, 15,
-                  {appCondition(app), interfaceCondition(&luid), source},
-                  L"Relay authorized only on verified tunnel source");
+        vpnFilterIds.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_PERMIT, 15,
+                                         {appCondition(app), interfaceCondition(&luid), source},
+                                         L"Relay authorized only on verified tunnel source"));
     } catch (...) {
         FwpmFreeMemory0(reinterpret_cast<void **>(&app));
         throw;
     }
     FwpmFreeMemory0(reinterpret_cast<void **>(&app));
 }
+void Firewall::revokeVpnGeneration() {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    if (!owns || vpnFilterIds.empty()) {
+        vpnFilterIds.clear();
+        return;
+    }
+    wincheck(FwpmTransactionBegin0(engine, 0), "Begin WFP VPN generation revoke");
+    try {
+        for (auto id : vpnFilterIds) {
+            DWORD code = FwpmFilterDeleteById0(engine, id);
+            if (code != FWP_E_FILTER_NOT_FOUND)
+                wincheck(code, "Delete obsolete VPN generation filter");
+        }
+        wincheck(FwpmTransactionCommit0(engine), "Commit WFP VPN generation revoke");
+        vpnFilterIds.clear();
+    } catch (...) {
+        FwpmTransactionAbort0(engine);
+        throw;
+    }
+}
 void Firewall::allowPublicRelay(const std::wstring &executable, const Adapter &network) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
     require(owns && network.address, "Public relay requires an active protected session");
+    revokePublicRelay();
     FWP_BYTE_BLOB *app = nullptr;
     wincheck(FwpmGetAppIdFromFileName0(executable.c_str(), &app), "Read public relay app ID");
+    wincheck(FwpmTransactionBegin0(engine, 0), "Begin WFP public relay transaction");
+    std::vector<uint64_t> added;
     try {
-        addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, 1,
-                  {appCondition(app)}, L"Public relay IPv4 quarantine");
-        addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWP_ACTION_BLOCK, 1,
-                  {appCondition(app)}, L"Public relay IPv6 quarantine");
+        added.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, 1,
+                                  {appCondition(app)}, L"Public relay IPv4 quarantine"));
+        added.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWP_ACTION_BLOCK, 1,
+                                  {appCondition(app)}, L"Public relay IPv6 quarantine"));
+        // Même contrainte application + adresse + LUID que le relais VPN ; cette
+        // image distincte ne reçoit aucun permis sur l'interface VPN.
+        uint64_t luid = network.luid;
+        auto source = FWPM_FILTER_CONDITION0{};
+        source.fieldKey = FWPM_CONDITION_IP_LOCAL_ADDRESS;
+        source.matchType = FWP_MATCH_EQUAL;
+        source.conditionValue.type = FWP_UINT32;
+        source.conditionValue.uint32 = network.address;
+        added.push_back(addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_PERMIT, 15,
+                                  {appCondition(app), interfaceCondition(&luid), source},
+                                  L"Public relay authorized only on usual network source"));
+        wincheck(FwpmTransactionCommit0(engine), "Commit WFP public relay policy");
+        publicRelayFilterIds = std::move(added);
     } catch (...) {
+        FwpmTransactionAbort0(engine);
         FwpmFreeMemory0(reinterpret_cast<void **>(&app));
         throw;
     }
     FwpmFreeMemory0(reinterpret_cast<void **>(&app));
-    // Même contrainte application + adresse + LUID que le relais VPN ; cette
-    // image distincte ne reçoit aucun permis sur l'interface VPN.
-    allowVpn(executable, network);
+}
+void Firewall::revokePublicRelay() {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    if (!owns || publicRelayFilterIds.empty()) {
+        publicRelayFilterIds.clear();
+        return;
+    }
+    wincheck(FwpmTransactionBegin0(engine, 0), "Begin WFP public relay revoke");
+    try {
+        for (auto id : publicRelayFilterIds) {
+            DWORD code = FwpmFilterDeleteById0(engine, id);
+            if (code != FWP_E_FILTER_NOT_FOUND)
+                wincheck(code, "Delete obsolete public relay filter");
+        }
+        wincheck(FwpmTransactionCommit0(engine), "Commit WFP public relay revoke");
+        publicRelayFilterIds.clear();
+    } catch (...) {
+        FwpmTransactionAbort0(engine);
+        throw;
+    }
 }
 void Firewall::quarantineBrowser(const std::wstring &executable) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -788,6 +889,9 @@ void Firewall::clear() {
             wincheck(code, "Delete owned WFP provider");
         wincheck(FwpmTransactionCommit0(engine), "Commit WFP cleanup");
         owns = false;
+        browserPermits.clear();
+        vpnFilterIds.clear();
+        publicRelayFilterIds.clear();
     } catch (...) {
         FwpmTransactionAbort0(engine);
         throw;
@@ -795,8 +899,42 @@ void Firewall::clear() {
 }
 void Firewall::recover() {
     Firewall firewall;
-    recoverStaging();
+    recoverStaging(false);
     firewall.clear();
+}
+bool Firewall::recoverStaleSessions() {
+    // Appelé uniquement après acquisition exclusive de sessionMutex() et avant
+    // création du staging courant : préserve les caches runtime valides.
+    Firewall firewall;
+    bool staleProvider = false;
+    FWPM_PROVIDER0 *existing = nullptr;
+    const DWORD providerStatus = FwpmProviderGetByKey0(firewall.engine, &Provider, &existing);
+    if (providerStatus == ERROR_SUCCESS) {
+        staleProvider = true;
+        FwpmFreeMemory0(reinterpret_cast<void **>(&existing));
+    } else if (providerStatus != FWP_E_PROVIDER_NOT_FOUND) {
+        wincheck(providerStatus, "Inspect stale MyNEIGE WFP provider");
+    }
+    bool staleSessionDir = false;
+    auto root = protectedRoot();
+    if (std::filesystem::exists(root)) {
+        verifyProtectedDirectory(root);
+        for (const auto &entry : std::filesystem::directory_iterator(root)) {
+            auto name = entry.path().filename().wstring();
+            if (name.size() == 40 && name.substr(0, 8) == L"session-" &&
+                name.find_first_not_of(L"0123456789abcdef", 8) == std::wstring::npos) {
+                staleSessionDir = true;
+                break;
+            }
+        }
+    }
+    if (!staleProvider && !staleSessionDir)
+        return false;
+    if (staleSessionDir)
+        recoverStaging(true);
+    if (staleProvider)
+        firewall.clear();
+    return true;
 }
 void validateOpenVpn(const std::filesystem::path &executable) {
     require(std::filesystem::is_regular_file(executable),

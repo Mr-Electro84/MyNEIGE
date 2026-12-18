@@ -42,9 +42,12 @@ function createUpdateToast({ BrowserWindow, ipcMain, localSession, screen, dialo
     }
     const focused = BrowserWindow.getFocusedWindow();
     const { workArea } = focused ? screen.getDisplayMatching(focused.getBounds()) : screen.getPrimaryDisplay();
-    const width = Math.min(560, workArea.width), height = Math.min(310, workArea.height);
+    const width = Math.min(420, workArea.width), height = Math.min(215, workArea.height);
+    const margin = 14;
     const window = toast = new BrowserWindow({ title: 'MyNEIGE · Mise à jour', icon: APP_ICON,
-      width, height, x: workArea.x + workArea.width - width, y: workArea.y + workArea.height - height,
+      width, height,
+      x: Math.max(workArea.x, workArea.x + workArea.width - width - margin),
+      y: Math.max(workArea.y, workArea.y + workArea.height - height - margin),
       show: false, frame: false, resizable: false, minimizable: false, maximizable: false,
       alwaysOnTop: true, skipTaskbar: true,
       webPreferences: { session: localSession, preload: path.join(__dirname, '../preload/update-toast.js'),

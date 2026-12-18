@@ -14,7 +14,7 @@ $sources = Get-ChildItem -LiteralPath $sourceRoot -Filter '*.cpp' | ForEach-Obje
 $sources += @('hash.cpp','vpn-profile.cpp','network.cpp','network-protocol.cpp','worker-origin.cpp') | ForEach-Object { '"' + (Join-Path $repoRoot ('native\windows\shared\' + $_)) + '"' }
 $resourceScript = Join-Path $buildRoot 'controller.rc'
 & (Join-Path $PSScriptRoot 'write-version-resource.ps1') -Destination $resourceScript -FileName 'myneige-controller.exe' -Description 'MyNEIGE - Controleur reseau'
-$compilerArgs = '/nologo /MP2 /MT /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /O2 /guard:cf /sdl ' + ($sources -join ' ') + ' controller.res /Fe:"myneige-poc.exe" /link /DYNAMICBASE /NXCOMPAT ws2_32.lib iphlpapi.lib fwpuclnt.lib bcrypt.lib advapi32.lib ole32.lib winhttp.lib shell32.lib wintrust.lib crypt32.lib version.lib windowsapp.lib userenv.lib user32.lib'
+$compilerArgs = '/nologo /MP2 /MT /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /O2 /guard:cf /sdl ' + ($sources -join ' ') + ' controller.res /Fe:"myneige-poc.exe" /link /DYNAMICBASE /NXCOMPAT ws2_32.lib iphlpapi.lib fwpuclnt.lib bcrypt.lib advapi32.lib ole32.lib winhttp.lib shell32.lib wintrust.lib crypt32.lib version.lib windowsapp.lib userenv.lib user32.lib setupapi.lib'
 $buildScript = Join-Path $buildRoot 'compile.cmd'
 $batch = '@echo off' + "`r`n" + 'call "' + $devCmd + '" -arch=x64 -host_arch=x64 >nul' + "`r`n" + 'if errorlevel 1 exit /b %errorlevel%' + "`r`n" + 'rc.exe /nologo /fo controller.res controller.rc' + "`r`n" + 'if errorlevel 1 exit /b %errorlevel%' + "`r`n" + 'cl.exe ' + $compilerArgs + "`r`n" + 'exit /b %errorlevel%' + "`r`n"
 [IO.File]::WriteAllText($buildScript, $batch, [Text.UTF8Encoding]::new($false))

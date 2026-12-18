@@ -3,13 +3,13 @@ const buttons = [...document.querySelectorAll('button')];
 window.myneigeUpdate.onOffer(value => {
   const available = value.status === 'available';
   const messages = {
-    coming: ['Fonctionnalité à venir', 'La vérification des mises à jour sera disponible prochainement. En attendant, consultez le site web de MyNEIGE pour télécharger la dernière version.'],
-    current: ['MyNEIGE est à jour', 'Aucune mise à jour plus récente n’est disponible.'],
-    error: ['Vérification impossible', 'Le service de mise à jour est indisponible. Réessayez plus tard depuis le menu Aide.'],
-    unavailable: ['Connexion nécessaire', 'La vérification sera disponible une fois la connexion MyNEIGE établie.']
+    coming: ['Fonctionnalité à venir', 'La vérification automatique arrive bientôt. Consultez le site pour la dernière version.'],
+    current: ['MyNEIGE est à jour', 'Vous utilisez déjà la dernière version.'],
+    error: ['Vérification impossible', 'Service indisponible. Réessayez plus tard depuis le menu Aide.'],
+    unavailable: ['Connexion nécessaire', 'Disponible une fois la session MyNEIGE ouverte.']
   };
-  const [title, message] = available ? ['Une mise à jour est disponible',
-    `La version ${value.version} est disponible sur le site de MyNEIGE.`] : (messages[value.status] || messages.error);
+  const [title, message] = available ? ['Mise à jour disponible',
+    `La version ${value.version} est prête à être téléchargée.`] : (messages[value.status] || messages.error);
   document.getElementById('update-title').textContent = title;
   document.getElementById('update-version').textContent = message;
   document.getElementById('update-actions').hidden = !available;
@@ -26,8 +26,8 @@ for (const choice of ['download', 'later', 'never', 'close', 'website']) {
       const result = await window.myneigeUpdate.action(choice);
       if (result.ok) return;
     } catch { /* L’erreur reste dans le toast, sans alerte bloquante. */ }
-    error.textContent = choice === 'website' ? 'Impossible d’ouvrir le site web. Vérifiez votre navigateur par défaut ou réessayez.' :
-      'Action impossible pour le moment. Réessayez ou fermez cette notification.';
+    error.textContent = choice === 'website' ? 'Impossible d’ouvrir le site web.' :
+      'Action impossible pour le moment.';
     buttons.forEach(button => { button.disabled = false; });
   });
 }

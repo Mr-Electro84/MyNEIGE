@@ -10,6 +10,18 @@ int wmain(int argc, wchar_t **argv) {
             std::cout << "MYNEIGE_SETUP_PROTOCOL=1\n";
             return 0;
         }
+        if (command == "host-architecture") {
+            std::cout << neige::nativeArchitectureName(neige::detectNativeArchitectureMachine()) << "\n";
+            return 0;
+        }
+        if (command == "tap-driver-check") {
+            std::cout << neige::utf8(neige::findTapDriverInf()) << "\n";
+            return 0;
+        }
+        if (command == "openvpn-preflight") {
+            neige::printOpenVpnPreflight();
+            return 0;
+        }
         neige::Winsock sockets;
         if (command == "self-test")
             return neige::selfTest();

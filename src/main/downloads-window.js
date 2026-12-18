@@ -36,7 +36,7 @@ function createDownloadsWindow({ BrowserWindow, ipcMain, localSession, downloads
       if (disposed || downloads.isStopped()) return;
       if (!window) {
         const current = window = new BrowserWindow({ title: 'MyNEIGE · Téléchargements', icon: APP_ICON,
-          width: 820, height: 620, minWidth: 520, minHeight: 360, show: false,
+          width: 580, height: 520, minWidth: 460, minHeight: 360, show: false,
           webPreferences: { session: localSession, preload: path.join(__dirname, '../preload/downloads.js'),
             sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, navigateOnDragDrop: false } });
         current.setMenu(null);

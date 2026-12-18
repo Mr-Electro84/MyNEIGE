@@ -111,8 +111,8 @@ $case = Invoke-Scenario $missing -After $failedCheck
 Assert-Setup ($case.Error -like '*paquet_TAP=False*controle_natif=1*') 'Final validation must preserve the component failure rather than return a generic code.'
 # Query the actual Driver Store read-only. No adapter/service is created.
 $driverInf = Get-OpenVpnTapDriver
-foreach ($id in @('tap0901','root\tap0901','ROOT\TAP0901')) { Assert-Setup ([MyNeige.TapDriverStore]::IsTapHardwareId($id)) 'The exact TAP hardware ID must be accepted.' }
-foreach ($id in @('ovpn-dco','root\tap0901-foreign','tap0901.evil','root\other')) { Assert-Setup (![MyNeige.TapDriverStore]::IsTapHardwareId($id)) 'A foreign network driver cannot satisfy the TAP prerequisite.' }
+foreach ($id in @('tap0901','root\tap0901','ROOT\TAP0901')) { Assert-Setup (Test-OpenVpnTapHardwareId $id) 'The exact TAP hardware ID must be accepted.' }
+foreach ($id in @('ovpn-dco','root\tap0901-foreign','tap0901.evil','root\other')) { Assert-Setup (!(Test-OpenVpnTapHardwareId $id)) 'A foreign network driver cannot satisfy the TAP prerequisite.' }
 if ($driverInf) {
     Assert-Setup (Test-Path -LiteralPath $driverInf -PathType Leaf) 'The driver store returned an unavailable INF.'
     $staged = Get-OpenVpnDecision -Existing @('engine.exe') -Validated @('engine.exe') -TapReady ([bool]$driverInf)

@@ -416,6 +416,16 @@ int selfTest() {
         require(managementFrame("state on") == "state on\r\n", "Management line framing mismatch");
         rejects([] { managementFrame("state on\nsignal SIGTERM"); });
     });
+    test("preflight architecture and TAP hardware ID rules", [&] {
+        require(nativeArchitectureName(0x8664) == "X64" && nativeArchitectureName(0xAA64) == "Arm64",
+                "Architecture mapping mismatch");
+        rejects([] { (void)nativeArchitectureName(0x014c); });
+        rejects([] { (void)nativeArchitectureName(0); });
+        require(isTapHardwareId(L"tap0901") && isTapHardwareId(L"root\\tap0901") && isTapHardwareId(L"ROOT\\TAP0901"),
+                "TAP hardware ID rejected");
+        for (const auto *other : {L"ovpn-dco", L"root\\tap0901-foreign", L"tap0901.evil", L"root\\other", L""})
+            require(!isTapHardwareId(other), "Foreign hardware ID accepted as TAP");
+    });
     std::cout << passed << " protocol tests passed. No VPN, WFP or routing changes performed.\n";
     return 0;
 }

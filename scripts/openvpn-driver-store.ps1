@@ -1,6 +1,26 @@
 # Read-only SetupAPI probe. A staged TAP driver need not have an active device,
 # service or a copy under System32\drivers yet. Never create a network adapter.
+function Test-OpenVpnTapHardwareId([string]$Id) {
+    return [String]::Equals($Id, 'tap0901', [StringComparison]::OrdinalIgnoreCase) -or
+           [String]::Equals($Id, 'root\tap0901', [StringComparison]::OrdinalIgnoreCase)
+}
 function Get-OpenVpnTapDriver {
+    $root = Split-Path -Parent $PSScriptRoot
+    foreach ($relative in @('bin\myneige-controller.exe', '.local\poc\myneige-poc.exe')) {
+        $checker = Join-Path $root $relative
+        if (Test-Path -LiteralPath $checker -PathType Leaf) {
+            $previous = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $output = & $checker tap-driver-check 2>&1
+                $code = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $previous }
+            if ($code -eq 0) {
+                return (@($output | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            }
+            break
+        }
+    }
     if (!('MyNeige.TapDriverStore' -as [type])) {
         $source = @'
 using System;

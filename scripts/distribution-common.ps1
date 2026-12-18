@@ -15,14 +15,19 @@ function Get-PayloadPath([string]$Root, [string]$Relative) {
     if (!$resolved.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Chemin hors du paquet refuse.' }
     return $resolved
 }
+function Assert-NoReparsePoint([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Lien ou repertoire redirige refuse : $Path" }
+}
 function Test-DistributionPayload([string]$Root) {
-    Assert-PlainTree $Root
-    if (Get-ChildItem -LiteralPath $Root -Recurse -File | Where-Object { $_.Extension -in @('.ovpn','.dpapi') }) {
-        throw 'Profil personnel interdit dans le paquet.'
-    }
     $checker = Join-Path (Split-Path -Parent $PSScriptRoot) 'bin\myneige-controller.exe'
     if (!(Test-Path -LiteralPath $checker)) { $checker = Join-Path (Split-Path -Parent $PSScriptRoot) '.local\poc\myneige-poc.exe' }
     if (Test-Path -LiteralPath $checker) {
+        # Verifier que la racine et le verificateur natif ne sont pas rediriges avant l'appel ;
+        # payload-check controle ensuite tout l'arbre, les extensions interdites et chaque SHA-256.
+        Assert-NoReparsePoint $Root
+        Assert-NoReparsePoint (Split-Path -Parent $checker)
+        Assert-NoReparsePoint $checker
         $previous = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
@@ -35,6 +40,9 @@ function Test-DistributionPayload([string]$Root) {
         return Get-Content -LiteralPath (Join-Path $Root 'distribution.json') -Raw | ConvertFrom-Json
     }
     Assert-PlainTree $Root
+    if (Get-ChildItem -LiteralPath $Root -Recurse -File | Where-Object { $_.Extension -in @('.ovpn','.dpapi') }) {
+        throw 'Profil personnel interdit dans le paquet.'
+    }
     $manifest = Get-Content -LiteralPath (Join-Path $Root 'distribution.json') -Raw | ConvertFrom-Json
     if ($manifest.product -cne 'MyNEIGE' -or $manifest.schema -ne 1 -or $manifest.architecture -cne 'x64' -or !$manifest.files.Count) {
         throw 'Manifeste de distribution incompatible.'

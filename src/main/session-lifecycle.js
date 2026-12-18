@@ -32,7 +32,7 @@ function createSessionLifecycle({ BrowserWindow, ipcMain, localSession, ready, s
       closeNotice();
       const owner = parent();
       const window = new BrowserWindow({ title: 'MyNEIGE · Fin de session', icon: APP_ICON,
-        width: 580, height: 420, resizable: false, minimizable: false, show: false,
+        width: 460, height: 365, resizable: false, minimizable: false, show: false,
         parent: owner && !owner.isDestroyed() ? owner : undefined,
         webPreferences: { session: localSession, preload: path.join(__dirname, '../preload/session-warning.js'),
           nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });

@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "../shared/network-platform.hpp"
 #include "../shared/worker-origin.hpp"
+#include <mutex>
 namespace neige {
 Adapter idleAdapterByName(const std::wstring &name);
 Adapter publicNetwork();
@@ -48,10 +49,12 @@ struct Staging {
 struct Firewall {
     HANDLE engine = nullptr;
     bool owns = false;
+    std::recursive_mutex mutex;
     std::map<std::wstring, uint64_t> browserPermits;
     Firewall();
     ~Firewall();
     void install(const std::wstring &executable, const Adapter *vpn);
+    void quarantineTunnel(const Adapter &vpn);
     void allowVpn(const std::wstring &executable, const Adapter &vpn);
     void allowPublicRelay(const std::wstring &executable, const Adapter &network);
     void quarantineBrowser(const std::wstring &executable);

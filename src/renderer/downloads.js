@@ -2,6 +2,7 @@
 const list = document.getElementById('downloads');
 const message = document.getElementById('message');
 const cancel = document.getElementById('cancel-all');
+const summary = document.getElementById('summary');
 const rows = new Map();
 const labels = { progressing: 'En cours', completed: 'Terminé', cancelled: 'Annulé', interrupted: 'Interrompu' };
 const numbers = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
@@ -29,7 +30,7 @@ function row(record) {
   const actions = document.createElement('div'); actions.className = 'actions';
   const buttons = [];
   let busy = false;
-  for (const [choice, label] of [['open', 'Ouvrir'], ['reveal', 'Afficher dans le dossier']]) {
+  for (const [choice, label] of [['open', 'Ouvrir'], ['reveal', 'Dossier']]) {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.dataset.action = choice;
     if (choice === 'reveal') button.className = 'secondary';
     button.addEventListener('click', async () => {
@@ -46,12 +47,13 @@ function row(record) {
     current = value;
     name.textContent = value.name;
     status.textContent = labels[value.state] || 'Interrompu'; status.className = `status ${value.state}`;
-    const weight = value.active ? `${size(value.received)} reçus${value.total > 0 ? ` sur ${size(value.total)}` : ' · Taille totale inconnue'}` : size(value.received);
+    const weight = value.active ? `${size(value.received)}${value.total > 0 ? ` / ${size(value.total)}` : ' · Taille totale inconnue'}` : size(value.received);
     const time = value.endedAt || value.startedAt;
     details.textContent = `${weight} · ${value.endedAt ? (value.state === 'completed' ? 'Téléchargé' : 'Arrêté') : 'Démarré'} le ${dates.format(time)}`;
     progress.hidden = !value.active;
     if (value.total > 0) progress.value = Math.min(1, value.received / value.total);
     else progress.removeAttribute('value');
+    actions.hidden = !value.canOpen;
     buttons.forEach(button => { button.disabled = busy || !value.canOpen; });
   } };
 }
@@ -67,10 +69,10 @@ function render(records) {
   document.getElementById('empty').hidden = records.length > 0;
   const count = records.filter(record => record.active).length;
   cancel.hidden = count === 0;
-  document.getElementById('summary').textContent = count ? `${count} téléchargement${count > 1 ? 's' : ''} en cours` : 'Téléchargements de cette session';
+  summary.hidden = count === 0;
+  summary.textContent = count ? `${count} en cours` : '';
 }
 cancel.addEventListener('click', async () => { cancel.disabled = true; await action('cancel-all'); cancel.disabled = false; });
-document.getElementById('close').addEventListener('click', () => { void action('close'); });
 document.addEventListener('keydown', event => { if (event.key === 'Escape') void action('close'); });
 window.myneigeDownloads.onChanged(render);
 void action('list').then(result => { if (result.ok) render(result.records); });

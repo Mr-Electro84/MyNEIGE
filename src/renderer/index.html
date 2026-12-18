@@ -2,62 +2,118 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MyNEIGE · Version Alpha</title>
   <link rel="stylesheet" href="style.css">
   <script src="form.js" defer></script>
 </head>
-<body>
+<body class="login-page">
   <section id="session-ended" class="session-panel ended-panel" hidden aria-labelledby="ended-title">
     <p class="label">MyNEIGE</p>
     <h1 id="ended-title">Votre session a expiré</h1>
-    <p>La durée de la session est écoulée. La connexion VPN, les pages universitaires et les téléchargements ont été arrêtés.</p>
-    <p>Pour ouvrir une nouvelle session, fermez cette fenêtre puis relancez MyNEIGE. Les modifications non enregistrées dans les sites peuvent être perdues.</p>
+    <p>La connexion VPN, les pages universitaires et les téléchargements ont été arrêtés.</p>
+    <p>Fermez cette fenêtre puis relancez MyNEIGE pour ouvrir une nouvelle session.</p>
     <button id="ended-close" type="button">Fermer MyNEIGE</button>
   </section>
-  <main>
-    <section class="information-panel" aria-labelledby="welcome-title">
-      <div class="brand">
-        <p class="label">MyNEIGE</p>
-        <span class="alpha-badge">Version Alpha</span>
+
+  <main class="login-shell">
+    <section class="login-card" aria-labelledby="login-title">
+      <header class="card-header">
+        <div class="brand">
+          <img class="brand-logo" src="../../assets/Logo MyNEIGE@2x.png" alt="" width="30" height="30">
+          <span class="label">MyNEIGE</span>
+          <span class="alpha-badge">Alpha</span>
+        </div>
+        <h1 id="login-title" class="card-title">Connexion</h1>
+      </header>
+
+      <p id="state" class="status-banner" role="status" aria-live="polite">Vérification des protections réseau…</p>
+
+      <section id="profile-setup" class="setup-block" aria-labelledby="profile-setup-title" hidden>
+        <h2 id="profile-setup-title" class="block-title">Profil VPN requis</h2>
+        <p class="block-hint">Importez votre fichier OpenVPN (.ovpn) téléchargé depuis le site officiel de la DOSI.</p>
+        <p id="profile-setup-message" class="inline-feedback" role="status" aria-live="polite" hidden></p>
+        <button id="profile-setup-import" type="button" disabled>Importer un profil</button>
+        <div class="inline-actions" id="profile-setup-delete-wrap" hidden>
+          <button id="profile-setup-delete" class="link-button danger" type="button" disabled>Supprimer le profil local</button>
+        </div>
+      </section>
+
+      <section id="auth-section" class="auth-section" hidden>
+        <div id="hello-panel" class="hello-panel" hidden>
+          <button id="saved-connect" type="button" disabled>Se connecter avec Windows Hello</button>
+          <div class="inline-actions">
+            <button id="show-manual" class="link-button" type="button">Utiliser d’autres identifiants</button>
+            <span class="dot-sep" aria-hidden="true">·</span>
+            <button id="forget" class="link-button danger" type="button" disabled>Oublier</button>
+          </div>
+        </div>
+
+        <form id="credentials" class="credentials-form" autocomplete="off">
+          <div class="field">
+            <label for="username">Identifiant universitaire</label>
+            <input id="username" name="username" type="text" maxlength="1024" autocomplete="off" autocapitalize="none" spellcheck="false" required disabled>
+          </div>
+          <div class="field">
+            <label for="password">Mot de passe VPN</label>
+            <input id="password" name="password" type="password" maxlength="1024" autocomplete="off" required disabled>
+          </div>
+          <label id="remember-row" class="remember">
+            <input id="remember" type="checkbox" disabled>
+            <span>Enregistrer avec Windows Hello</span>
+          </label>
+          <button id="connect" type="submit" disabled>Se connecter</button>
+          <div id="back-to-hello-wrap" class="inline-actions" hidden>
+            <button id="back-to-hello" class="link-button" type="button">Revenir à Windows Hello</button>
+          </div>
+        </form>
+
+        <div id="vault-fallback-actions" class="inline-actions" hidden>
+          <button id="forget-fallback" class="link-button danger" type="button">Supprimer les identifiants enregistrés</button>
+        </div>
+
+        <details class="help-disclosure">
+          <summary>Comment sont utilisés mes identifiants ?</summary>
+          <p>Vos identifiants sont préremplis sur CAS après connexion du VPN ; vous validez vous-même « SE CONNECTER ». Sans enregistrement, seule une copie temporaire de 3 minutes est conservée. Avec enregistrement, ils sont chiffrés pour votre compte Windows et protégés par Windows Hello.</p>
+        </details>
+      </section>
+
+      <p id="vault-state" class="inline-feedback" role="status" aria-live="polite" hidden></p>
+
+      <div id="session-actions" class="session-actions" hidden>
+        <button id="disconnect" class="secondary" type="button">Fermer la session</button>
       </div>
-      <h1 id="welcome-title">Votre université, simplement</h1>
-      <p>Connectez-vous avec vos identifiants VPN/CAS pour accèder aux services universitaires via MyNEIGE.</p>
-      <p id="state" role="status" aria-live="polite">Vérification des protections réseau…</p>
-      <aside class="disclaimer" aria-labelledby="disclaimer-title">
-        <h2 id="disclaimer-title">Une version alpha à utiliser avec discernement</h2>
-        <p>MyNEIGE est un outil expérimental non affilié à Avignon Université (ou à une de ses composantes), fourni en l’état, sans garantie de fonctionnement, de sécurité ou d’exactitude des informations affichées. Son utilisation s’effectue sous votre responsabilité et à vos risques.</p>
-        <p>Dans les limites autorisées par la loi applicable, l’auteur décline toute responsabilité pour les conséquences de son utilisation, notamment une atteinte à la sécurité ou à l’intégrité de votre compte VPN/CAS, une perte, une altération ou une divulgation de données, ou une inexactitude des informations affichées. Vérifiez les informations importantes auprès des services officiels de l’université.</p>
-        <p>Cette mention ne limite pas les droits auxquels la loi ne permet pas de renoncer.</p>
-      </aside>
-      <section class="vault" aria-label="Identifiants enregistrés">
-        <p id="vault-state" class="note" role="status" aria-live="polite">Vérification de l’enregistrement local…</p>
-        <button id="saved-connect" class="secondary" type="button" disabled>Se connecter avec Windows Hello</button>
-        <button id="forget" class="secondary" type="button" disabled>Supprimer mes identifiants enregistrés</button>
-      </section>
+
+      <footer id="profile-bar" class="profile-bar" aria-label="Profil VPN" hidden>
+        <div class="profile-bar-row">
+          <span class="status-dot" id="profile-dot" aria-hidden="true"></span>
+          <span id="profile-state" class="profile-status" role="status" aria-live="polite">Vérification du profil local…</span>
+          <button id="profile-manage-toggle" class="link-button profile-manage-btn" type="button" aria-expanded="false" aria-controls="profile-manage-panel">Gérer</button>
+        </div>
+        <p id="profile-bar-message" class="inline-feedback compact" role="status" aria-live="polite" hidden></p>
+        <div id="profile-manage-panel" class="profile-manage-panel" hidden>
+          <button id="profile-import" class="secondary compact-btn" type="button" disabled>Importer un profil</button>
+          <button id="profile-delete" class="link-button danger" type="button" disabled>Supprimer le profil</button>
+        </div>
+      </footer>
     </section>
-    <section class="login-panel" aria-labelledby="login-title">
-      <h2 id="login-title">Connexion</h2>
-      <section class="vpn-profile" aria-labelledby="profile-title">
-        <h3 id="profile-title">Profil VPN</h3>
-        <p class="note">Téléchargez personnellement votre fichier OpenVPN depuis le site officiel de la DOSI, puis importez-le ici. MyNEIGE ne fournit aucun profil et ne certifie pas sa provenance.</p>
-        <p id="profile-state" role="status" aria-live="polite">Vérification du profil local…</p>
-        <button id="profile-import" class="secondary" type="button" disabled>Importer un profil</button>
-        <button id="profile-delete" class="secondary" type="button" disabled>Supprimer le profil local</button>
-      </section>
-      <p class="login-intro">Utilisez vos identifiants universitaires.</p>
-      <form id="credentials" autocomplete="off">
-        <label for="username">Identifiant universitaire</label>
-        <input id="username" name="username" type="text" maxlength="1024" autocomplete="off" autocapitalize="none" spellcheck="false" required disabled>
-        <label for="password">Mot de passe VPN</label>
-        <input id="password" name="password" type="password" maxlength="1024" autocomplete="off" required disabled>
-        <label class="remember"><input id="remember" type="checkbox" disabled> Enregistrer mes identifiants sur cet ordinateur</label>
-        <button id="connect" type="submit" disabled>Connecter via MyNEIGE</button>
-      </form>
-      <button id="disconnect" class="secondary" type="button">Fermer la session</button>
-      <p class="note">Les mêmes identifiants seront préremplis sur CAS après connexion du VPN. Vous validerez vous-même « SE CONNECTER ». Sans votre choix d’enregistrement, seule une copie temporaire de 3 minutes est conservée. L’enregistrement utilise la protection du compte Windows ; sa réutilisation par MyNEIGE exige Windows Hello.</p>
-    </section>
+
+    <footer class="alpha-footer">
+      <span>Version alpha non affiliée à Avignon Université</span>
+      <span class="dot-sep" aria-hidden="true">·</span>
+      <button id="alpha-info" class="link-button" type="button">Mentions et limites</button>
+    </footer>
   </main>
+
+  <dialog id="alpha-dialog" class="alpha-dialog" aria-labelledby="disclaimer-title">
+    <h2 id="disclaimer-title">Une version alpha à utiliser avec discernement</h2>
+    <p>MyNEIGE est un outil expérimental non affilié à Avignon Université (ou à une de ses composantes), fourni en l’état, sans garantie de fonctionnement, de sécurité ou d’exactitude des informations affichées. Son utilisation s’effectue sous votre responsabilité et à vos risques.</p>
+    <p>Dans les limites autorisées par la loi applicable, l’auteur décline toute responsabilité pour les conséquences de son utilisation, notamment une atteinte à la sécurité ou à l’intégrité de votre compte VPN/CAS, une perte, une altération ou une divulgation de données, ou une inexactitude des informations affichées. Vérifiez les informations importantes auprès des services officiels de l’université.</p>
+    <p>Cette mention ne limite pas les droits auxquels la loi ne permet pas de renoncer.</p>
+    <div class="dialog-actions">
+      <button id="alpha-close" type="button">Fermer</button>
+    </div>
+  </dialog>
 </body>
 </html>

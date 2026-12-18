@@ -1,7 +1,37 @@
 # L'architecture native de Windows reste distincte de celle du processus emule.
 # npm peut transmettre PSModulePath de PowerShell 7 a Windows PowerShell 5.1.
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+function ConvertTo-MyneigeArchitectureName([uint16]$Machine) {
+    switch ($Machine) {
+        0x8664 { return 'X64' }
+        0xAA64 { return 'Arm64' }
+        default { throw 'MyNEIGE requiert Windows x64 ou ARM64.' }
+    }
+}
+function Get-MyneigeNativeCheckerBinary {
+    $root = Split-Path -Parent $PSScriptRoot
+    foreach ($relative in @('bin\myneige-controller.exe', '.local\poc\myneige-poc.exe')) {
+        $candidate = Join-Path $root $relative
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return ''
+}
 function Get-MyneigeNativeArchitecture {
+    if ($script:myneigeNativeArchitecture) { return $script:myneigeNativeArchitecture }
+    $checker = Get-MyneigeNativeCheckerBinary
+    if ($checker) {
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $output = & $checker host-architecture 2>&1
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previous }
+        $detected = (@($output | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        if ($code -eq 0 -and $detected -cin @('X64','Arm64')) {
+            $script:myneigeNativeArchitecture = $detected
+            return $detected
+        }
+    }
     if (!('MyNeige.NativePlatform' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -28,7 +58,8 @@ namespace MyNeige {
 }
 '@
     }
-    return [MyNeige.NativePlatform]::Architecture()
+    $script:myneigeNativeArchitecture = [MyNeige.NativePlatform]::Architecture()
+    return $script:myneigeNativeArchitecture
 }
 function Assert-MyneigeHost {
     param([string]$Architecture = (Get-MyneigeNativeArchitecture), [int]$WindowsBuild = [Environment]::OSVersion.Version.Build)

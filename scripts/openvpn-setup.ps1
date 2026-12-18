@@ -31,12 +31,61 @@ trap {
     Write-Error -Message $message -ErrorAction Continue
     exit 1
 }
+function Invoke-OpenVpnPreflightNative {
+    if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { return $null }
+    $probe = Invoke-OpenVpnNativeCommand -Binary $binary -Arguments @('openvpn-preflight')
+    if ($probe.Code -ne 0 -or !$probe.Output) { return $null }
+    try {
+        $parsed = $probe.Output | ConvertFrom-Json
+        if ($parsed.protocol -eq 1 -and $parsed.architecture -cin @('X64','Arm64')) { return $parsed }
+    } catch { }
+    return $null
+}
+function ConvertTo-OpenVpnStateFromPreflight($Preflight) {
+    $existing = @($Preflight.existing)
+    $validated = @($Preflight.validated)
+    $partial = @($Preflight.partial)
+    $registered = @($Preflight.registered)
+    $probeResults = @($Preflight.probeResults)
+    $tapInf = [string]$Preflight.driverInf
+    $decision = Get-OpenVpnDecision -Existing $existing -Validated $validated -Partial $partial -Registered $registered -TapReady ([bool]$tapInf)
+    $details = ('architecture_hote={0}; moteurs_presents={1}; moteurs_valides={2}; tapctl_manquant={3}; paquet_TAP={4}' -f $Preflight.architecture,$existing.Count,$validated.Count,$partial.Count,([bool]$tapInf))
+    if ($probeResults.Count) { $details += '; ' + ($probeResults -join '; ') }
+    $decision | Add-Member -NotePropertyName Details -NotePropertyValue $details
+    $decision | Add-Member -NotePropertyName DriverInf -NotePropertyValue $tapInf
+    if ($decision.State -ne 'Ready') { $decision.Message += ' Controle : ' + $details }
+    return $decision
+}
+$script:initialPreflight = $null
+if ($Ensure -or $Install -or $CheckOnly -or $Diagnose -or $InstallWorker) {
+    # Un seul appel natif valide a la fois le protocole, l'architecture hote, OpenVPN et le pilote TAP.
+    $script:setupStage = 'Verification pilote MyNEIGE'
+    $script:initialPreflight = Invoke-OpenVpnPreflightNative
+    if (!$script:initialPreflight) {
+        Confirm-OpenVpnNativeChecker -AllowBuild (!$distributed -and ($Ensure -or $Install) -and !$InstallWorker -and !$Diagnose -and !$CheckOnly) -Probe {
+            if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { return [pscustomobject]@{ Code = -1; Output = '' } }
+            Invoke-OpenVpnNativeCommand -Binary $binary -Arguments @('setup-capabilities')
+        } -Build {
+            Write-Host 'MyNEIGE : mise a jour du pilote natif avant verification OpenVPN...'
+            & (Join-Path $PSScriptRoot 'build-poc.ps1')
+        }
+        $script:initialPreflight = Invoke-OpenVpnPreflightNative
+    }
+    $script:setupStage = 'Detection'
+}
 # IsWow64Process2 identifie l'hote meme depuis un interpreteur emule.
-$architecture = Get-MyneigeNativeArchitecture
+$architecture = if ($script:initialPreflight) { [string]$script:initialPreflight.architecture } else { Get-MyneigeNativeArchitecture }
 $packageReference = Get-OpenVpnPackageReference $architecture
 $filename = $packageReference.FileName
 function Test-OfficialPackage([string]$Path) { Test-OfficialOpenVpnPackage -Path $Path -Architecture $architecture }
 function Get-OpenVpnState {
+    if ($script:initialPreflight) {
+        $cached = $script:initialPreflight
+        $script:initialPreflight = $null
+        return ConvertTo-OpenVpnStateFromPreflight $cached
+    }
+    $native = Invoke-OpenVpnPreflightNative
+    if ($native) { return ConvertTo-OpenVpnStateFromPreflight $native }
     $candidates = @((Join-Path $env:ProgramFiles 'OpenVPN\bin\openvpn.exe'))
     if ($env:ProgramW6432) { $candidates += Join-Path $env:ProgramW6432 'OpenVPN\bin\openvpn.exe' }
     if (${env:ProgramFiles(x86)}) { $candidates += Join-Path ${env:ProgramFiles(x86)} 'OpenVPN\bin\openvpn.exe' }
@@ -82,19 +131,6 @@ if ($VerifyOnly) {
     $script:setupStage = 'Verification paquet'
     if (!$Package) { throw 'Paquet a verifier manquant.' }
     Test-OfficialPackage $Package; Write-Output 'OPENVPN_PACKAGE_VERIFIED'; exit 0
-}
-if ($Ensure -or $Install -or $CheckOnly -or $Diagnose -or $InstallWorker) {
-    # Detect stale local build products before inventory or any MSI/UAC action.
-    # Diagnostic/check modes and the elevated worker must never compile.
-    $script:setupStage = 'Verification pilote MyNEIGE'
-    Confirm-OpenVpnNativeChecker -AllowBuild (!$distributed -and ($Ensure -or $Install) -and !$InstallWorker -and !$Diagnose -and !$CheckOnly) -Probe {
-        if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { return [pscustomobject]@{ Code = -1; Output = '' } }
-        Invoke-OpenVpnNativeCommand -Binary $binary -Arguments @('setup-capabilities')
-    } -Build {
-        Write-Host 'MyNEIGE : mise a jour du pilote natif avant verification OpenVPN...'
-        & (Join-Path $PSScriptRoot 'build-poc.ps1')
-    }
-    $script:setupStage = 'Detection'
 }
 if ($Diagnose) {
     # No MSI, adapter, route, VPN or credential operation in this mode.

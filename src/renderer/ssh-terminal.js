@@ -10,12 +10,14 @@ const search = new SearchAddon.SearchAddon({ highlightLimit: 1000 });
 terminal.loadAddon(search);
 const element = id => document.getElementById(id);
 const labels = {
-  authenticating: 'Vérification des identifiants…', connecting: 'Connexion SSH via le VPN…',
-  connected: 'Connecté au serveur pédagogique · SSH via VPN', closed: 'Connexion SSH terminée.',
-  cancelled: 'Connexion annulée. Vous pouvez réessayer ou saisir les identifiants.',
-  'authentication-failed': 'Identifiants refusés par le serveur. Vérifiez votre compte et ses droits d’accès.',
-  'host-changed': 'La clé du serveur a changé. Connexion bloquée : contactez l’université avant toute nouvelle tentative.',
-  error: 'Connexion impossible ou interrompue. Vérifiez le VPN et l’accès au serveur, puis réessayez.'
+  authenticating: { text: 'Authentification…', tone: 'busy' },
+  connecting: { text: 'Connexion…', tone: 'busy' },
+  connected: { text: 'Connecté', tone: 'ok' },
+  closed: { text: 'Déconnecté', tone: 'idle' },
+  cancelled: { text: 'Connexion annulée', tone: 'idle' },
+  'authentication-failed': { text: 'Identifiants refusés', tone: 'error' },
+  'host-changed': { text: 'Clé serveur modifiée · connexion bloquée', tone: 'error' },
+  error: { text: 'Connexion impossible ou interrompue', tone: 'error' }
 };
 let connected = false, generation = 0, newOutput = false, toolPending = false, searchTimer;
 const notice = text => { element('terminal-notice').textContent = text; };
@@ -42,10 +44,18 @@ api.onState((value, epoch) => {
   generation = epoch;
   connected = value === 'connected';
   const busy = ['authenticating', 'connecting'].includes(value);
-  document.getElementById('status').textContent = labels[value];
-  document.getElementById('connect').disabled = busy || connected;
-  document.getElementById('manual').disabled = busy || connected;
-  document.getElementById('disconnect').disabled = !busy && !connected;
+  const info = labels[value];
+  const statusEl = element('status');
+  statusEl.textContent = info.text;
+  statusEl.dataset.state = info.tone;
+  element('status-dot').dataset.state = info.tone;
+  const showConnect = !busy && !connected;
+  element('connect').disabled = !showConnect;
+  element('connect').hidden = !showConnect;
+  element('manual').disabled = !showConnect;
+  element('manual').hidden = !showConnect;
+  element('disconnect').disabled = !busy && !connected;
+  element('disconnect').hidden = !busy && !connected;
   element('paste').disabled = !connected || toolPending;
   terminal.options.disableStdin = !connected;
   if (value === 'connecting') { terminal.reset(); search.clearDecorations(); newOutput = false; notice(''); }

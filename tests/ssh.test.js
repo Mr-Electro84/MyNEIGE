@@ -5,6 +5,7 @@ const net = require('node:net');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { spawn } = require('node:child_process');
 const { Server, utils } = require('ssh2');
 const { SSH_HOST, sshProxyAuthorization, connectSshProxy, createHostVerifier, createSshConnection, terminalSize } = require('../src/main/ssh');
 const { acquireSshCredentials } = require('../src/main/ssh-window');
@@ -185,4 +186,64 @@ test('SSH : sortie abondante ralentie, acquittements contrôlés et entrée born
   connection.acknowledge(140000); assert.equal(resumes, 1);
   assert.equal(connection.input('x'.repeat(65537)), false); assert.equal(stopped, false);
   assert.equal(connection.input('ls\r'), true); assert.equal(writes, 1); connection.stop();
+});
+
+test('SSH : première connexion à froid (sans préchargement ssh2) et bannière collée au CONNECT', async t => {
+  const hostKey = utils.generateKeyPairSync('rsa', { bits: 2048 }).private;
+  const peers = new Set();
+  const server = new Server({ hostKeys: [hostKey] }, peer => {
+    peers.add(peer); peer.on('error', () => {}); peer.on('close', () => peers.delete(peer));
+    peer.on('authentication', ctx => ctx.method === 'password' && ctx.username === 'fictif' && ctx.password === 'secret-fictif' ? ctx.accept() : ctx.reject(['password']));
+    peer.on('ready', () => peer.on('session', accept => {
+      const session = accept();
+      session.on('pty', accept => accept());
+      session.on('shell', accept => { accept().write('OK_COLD_START\r\n'); });
+    }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { for (const peer of peers) peer.end(); server.close(); });
+  const backends = new Set();
+  t.after(() => { for (const socket of backends) socket.destroy(); });
+  // Envoie la réponse HTTP 200 et la bannière SSH serveur dans le même paquet TCP
+  // pour exercer à la fois crypto.init à froid et socket.unshift().
+  const proxy = await fakeProxy(t, socket => {
+    socket.removeAllListeners('data');
+    const upstream = net.connect({ host: '127.0.0.1', port: server.address().port });
+    backends.add(upstream);
+    upstream.on('error', () => socket.destroy());
+    socket.once('close', () => upstream.destroy());
+    upstream.once('data', banner => {
+      socket.write(Buffer.concat([Buffer.from('HTTP/1.1 200 Connection Established\r\n\r\n'), banner]));
+      socket.pipe(upstream); upstream.pipe(socket);
+    });
+  });
+  const sshModule = path.resolve(__dirname, '../src/main/ssh.js');
+  const script = `
+    'use strict';
+    const { createSshConnection } = require(${JSON.stringify(sshModule)});
+    let output = '', connected = false;
+    const connection = createSshConnection({
+      port: ${proxy.port}, secret: ${JSON.stringify(secret)}, ready: () => true,
+      verifyHost: async () => true,
+      onState: value => {
+        if (value === 'connected') connected = true;
+        if (['error', 'authentication-failed', 'host-changed'].includes(value)) { console.error(value); process.exit(3); }
+      },
+      onData: chunk => {
+        output += chunk.toString();
+        connection.acknowledge(chunk.length);
+        if (connected && output.includes('OK_COLD_START')) { connection.stop(); process.exit(0); }
+      }
+    });
+    void connection.start({ username: 'fictif', password: 'secret-fictif' });
+    setTimeout(() => { console.error('COLD_START_TIMEOUT'); connection.stop(); process.exit(2); }, 8000);
+  `;
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+    child.once('error', reject);
+    child.once('exit', code => resolve({ code, stderr }));
+  });
+  assert.equal(result.code, 0, `Échec du démarrage SSH à froid (code ${result.code}): ${result.stderr}`);
 });

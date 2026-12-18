@@ -15,52 +15,55 @@ static void linkRuntime(const std::filesystem::path &cache, const std::filesyste
         }
     }
 }
-void prepareRuntime(const std::filesystem::path &source, const std::filesystem::path &destination,
-                    const std::filesystem::path &protectedRoot) {
-    const auto started = GetTickCount64();
-    // In a distribution the launcher already verifies all source hashes. Verify cached bytes against
-    // that manifest directly, rather than reading the entire source runtime a second time.
-    auto files = runtimeManifest(source);
-    std::vector<std::filesystem::path> directories;
-    if (files.empty()) {
-        assertPlainTree(source);
-        for (const auto &entry : std::filesystem::recursive_directory_iterator(source)) {
-            auto relative = entry.path().lexically_relative(source);
-            if (entry.is_directory()) directories.push_back(relative);
-            else files.push_back({relative, sha256File(entry.path())});
-        }
-    } else {
-        std::set<std::filesystem::path> parents;
-        for (const auto &file : files)
-            for (auto parent = file.relative.parent_path(); !parent.empty(); parent = parent.parent_path())
-                parents.insert(parent);
-        directories.assign(parents.begin(), parents.end());
+static size_t pathDepth(const std::filesystem::path &path) {
+    size_t depth = 0;
+    for (const auto &part : path) {
+        static_cast<void>(part);
+        ++depth;
     }
+    return depth;
+}
+static std::vector<std::filesystem::path> parentDirectories(const std::vector<RuntimeFile> &files) {
+    std::set<std::filesystem::path> parents;
+    for (const auto &file : files)
+        for (auto parent = file.relative.parent_path(); !parent.empty(); parent = parent.parent_path())
+            parents.insert(parent);
+    return {parents.begin(), parents.end()};
+}
+static void prepareCachedTree(const char *identityPrefix, const wchar_t *subfolder, const char *logTag,
+                              const std::filesystem::path &sourceRoot, std::vector<RuntimeFile> &files,
+                              std::vector<std::filesystem::path> &directories,
+                              const std::filesystem::path &destination, const std::filesystem::path &protectedRoot) {
+    const auto started = GetTickCount64();
     std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) { return a.relative < b.relative; });
-    std::sort(directories.begin(), directories.end());
-    std::string identity = "MyNEIGE runtime cache v1\n" + utf8(currentUserSid()) + "\n";
+    std::sort(directories.begin(), directories.end(), [](const auto &a, const auto &b) {
+        const auto da = pathDepth(a), db = pathDepth(b);
+        return da != db ? da < db : a < b;
+    });
+    directories.erase(std::unique(directories.begin(), directories.end()), directories.end());
+    std::string identity = std::string(identityPrefix) + "\n" + utf8(currentUserSid()) + "\n";
     for (const auto &dir : directories) identity += "D " + utf8(dir.generic_wstring()) + "\n";
     for (const auto &file : files) identity += "F " + utf8(file.relative.generic_wstring()) + " " + file.hash + "\n";
     auto key = sha256Text(identity);
     auto cache = protectedRoot / wide("cache-" + lower(key));
     createProtectedDirectory(cache);
     auto browser = cache / L"browser";
-    auto runtime = browser / L"runtime";
+    auto treeRoot = browser / subfolder;
     bool reused = std::filesystem::is_regular_file(cache / L"complete.txt");
     if (!reused) {
         // An interrupted build has no completion marker. Only our protected subtree is removed.
         removeProtectedTree(browser, cache);
         createProtectedDirectory(browser);
         grantUserRead(browser);
-        createProtectedDirectory(runtime);
-        grantUserRead(runtime);
+        createProtectedDirectory(treeRoot);
+        grantUserRead(treeRoot);
         for (const auto &dir : directories) {
-            createProtectedDirectory(runtime / dir);
-            grantUserRead(runtime / dir);
+            createProtectedDirectory(treeRoot / dir);
+            grantUserRead(treeRoot / dir);
         }
         for (const auto &file : files) {
-            auto target = runtime / file.relative;
-            require(CopyFileW((source / file.relative).c_str(), target.c_str(), TRUE) != 0,
+            auto target = treeRoot / file.relative;
+            require(CopyFileW((sourceRoot / file.relative).c_str(), target.c_str(), TRUE) != 0,
                     "Cannot populate protected runtime cache");
             grantUserRead(target);
         }
@@ -69,22 +72,92 @@ void prepareRuntime(const std::filesystem::path &source, const std::filesystem::
     assertPlainTree(cache);
     verifyProtectedDirectory(cache);
     verifyProtectedDirectory(browser);
-    verifyProtectedDirectory(runtime);
+    verifyProtectedDirectory(treeRoot);
     size_t found = 0;
-    for (const auto &entry : std::filesystem::recursive_directory_iterator(runtime)) {
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(treeRoot)) {
         verifyProtectedDirectory(entry.path());
         if (!entry.is_directory()) ++found;
     }
     require(found == files.size(), "Unexpected files in protected runtime cache");
-    for (const auto &file : files)
-        require(sha256File(runtime / file.relative) == file.hash, "Protected runtime cache integrity failure");
+    std::vector<std::filesystem::path> cachedPaths;
+    cachedPaths.reserve(files.size());
+    for (const auto &file : files) cachedPaths.push_back(treeRoot / file.relative);
+    const auto actualHashes = sha256FilesParallel(cachedPaths);
+    for (size_t i = 0; i < files.size(); ++i)
+        require(actualHashes[i] == files[i].hash, "Protected runtime cache integrity failure");
     if (!reused) {
         std::ofstream complete(cache / L"complete.txt", std::ios::binary);
         require(bool(complete << key << "\n"), "Cannot commit runtime cache");
     }
-    linkRuntime(runtime, destination);
-    std::cout << "STARTUP_RUNTIME cache=" << (reused ? "reused" : "created") << " files=" << files.size()
+    linkRuntime(treeRoot, destination);
+    std::cout << logTag << " cache=" << (reused ? "reused" : "created") << " files=" << files.size()
               << " elapsed_ms=" << GetTickCount64() - started << std::endl;
+}
+void prepareRuntime(const std::filesystem::path &source, const std::filesystem::path &destination,
+                    const std::filesystem::path &protectedRoot) {
+    // In a distribution the launcher already verifies all source hashes. Verify cached bytes against
+    // that manifest directly, rather than reading the entire source runtime a second time.
+    auto files = runtimeManifest(source);
+    std::vector<std::filesystem::path> directories;
+    if (files.empty()) {
+        assertPlainTree(source);
+        std::vector<std::filesystem::path> sourcePaths;
+        std::vector<std::filesystem::path> relatives;
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(source)) {
+            auto relative = entry.path().lexically_relative(source);
+            if (entry.is_directory()) directories.push_back(relative);
+            else {
+                sourcePaths.push_back(entry.path());
+                relatives.push_back(std::move(relative));
+            }
+        }
+        const auto hashes = sha256FilesParallel(sourcePaths);
+        files.reserve(relatives.size());
+        for (size_t i = 0; i < relatives.size(); ++i) files.push_back({std::move(relatives[i]), hashes[i]});
+    } else {
+        directories = parentDirectories(files);
+    }
+    prepareCachedTree("MyNEIGE runtime cache v1", L"runtime", "STARTUP_RUNTIME", source, files, directories,
+                      destination, protectedRoot);
+}
+void prepareDependencies(const std::filesystem::path &projectRoot, const std::filesystem::path &destination,
+                         const std::filesystem::path &protectedRoot) {
+    std::ifstream list(projectRoot / L"src/runtime-dependencies.txt");
+    require(bool(list), "Missing runtime dependencies list");
+    std::vector<std::string> dependencies;
+    std::string dependency;
+    while (std::getline(list, dependency)) {
+        dependency = trim(dependency);
+        require(!dependency.empty() && dependency.size() <= 80 && dependency.front() != '/' &&
+                    dependency.find("..") == std::string::npos &&
+                    dependency.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789@/-") == std::string::npos,
+                "Invalid runtime dependency name");
+        dependencies.push_back(dependency);
+    }
+    auto modulesSource = projectRoot / L"node_modules";
+    auto files = dependenciesManifest(projectRoot, dependencies);
+    std::vector<std::filesystem::path> directories;
+    if (files.empty()) {
+        std::vector<std::filesystem::path> sourcePaths;
+        std::vector<std::filesystem::path> relatives;
+        for (const auto &dep : dependencies) {
+            auto depPath = modulesSource / wide(dep);
+            assertPlainTree(depPath);
+            for (const auto &entry : std::filesystem::recursive_directory_iterator(depPath)) {
+                if (entry.is_directory()) continue;
+                // Les accelerateurs natifs npm compiles pour Node ne sont pas charges dans Electron.
+                if (lower(utf8(entry.path().extension().wstring())) == ".node") continue;
+                sourcePaths.push_back(entry.path());
+                relatives.push_back(entry.path().lexically_relative(modulesSource));
+            }
+        }
+        const auto hashes = sha256FilesParallel(sourcePaths);
+        files.reserve(relatives.size());
+        for (size_t i = 0; i < relatives.size(); ++i) files.push_back({std::move(relatives[i]), hashes[i]});
+    }
+    directories = parentDirectories(files);
+    prepareCachedTree("MyNEIGE dependencies cache v1", L"node_modules", "STARTUP_DEPS", modulesSource, files,
+                      directories, destination, protectedRoot);
 }
 static bool sameFile(const std::filesystem::path &a, const std::filesystem::path &b) {
     Handle first(CreateFileW(a.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,

@@ -1,5 +1,7 @@
 #include "session.hpp"
 #include "browser.hpp"
+#include <exception>
+#include <thread>
 #include <winhttp.h>
 
 namespace neige {
@@ -198,7 +200,7 @@ struct DedicatedTap {
                 break;
             } catch (const std::exception &) {
                 require(GetTickCount64() < deadline, "Dedicated TAP did not appear idle");
-                Sleep(100);
+                Sleep(25);
             }
         }
     }
@@ -263,7 +265,7 @@ struct Management {
         bool accepted = false;
         while (!accepted) {
             require(GetTickCount64() < deadline, "OpenVPN management acknowledgement timed out");
-            for (auto &line : read(100)) {
+            for (auto &line : read(50)) {
                 if (line.rfind(success, 0) == 0)
                     accepted = true;
                 else if (line.rfind("ERROR:", 0) == 0) {
@@ -279,7 +281,7 @@ struct Management {
         // Never retry a rejected credential command automatically.
         auto quietDeadline = GetTickCount64() + 2000;
         while (GetTickCount64() < quietDeadline) {
-            auto tail = read(100);
+            auto tail = read(15);
             if (tail.empty() && pending.empty())
                 return;
             for (auto &line : tail) {
@@ -572,6 +574,13 @@ int connectSession(const Options &options) {
     Firewall firewall;
     PushOptions pushed;
     DedicatedTap tap(job, std::filesystem::absolute(options.openvpn), staging.directory);
+    std::thread tapThread;
+    std::exception_ptr tapError;
+    uint64_t tapElapsedMs = 0;
+    auto joinTap = [&] {
+        if (tapThread.joinable())
+            tapThread.join();
+    };
     std::string token = randomHex();
     bool success = false;
     uint64_t vpnLuid = 0;
@@ -599,23 +608,41 @@ int connectSession(const Options &options) {
         // Kill/join all emitters before touching route or WFP; persistent WFP is retained if route cleanup fails.
         if (browser)
             browser->stop();
+        joinTap();
         stopNetwork();
         if (firewall.owns)
             firewall.clear();
         wipe(token);
     };
     try {
-        tap.create();
-        std::cout << "STARTUP_TAP elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
-        firewall.install(staging.executable.wstring(), &tap.identity);
         if (options.browserMode) {
+            // Installer le pare-feu de session avant de demarrer Electron et creer le TAP en parallele.
+            // Le thread TAP applique immediatement la quarantaine WFP sur l'adaptateur des sa creation.
+            firewall.install(staging.executable.wstring(), nullptr);
             staging.allowUserRead();
+            tapThread = std::thread([&] {
+                try {
+                    tap.create();
+                    firewall.quarantineTunnel(tap.identity);
+                    tapElapsedMs = GetTickCount64() - startupStarted;
+                } catch (...) {
+                    tapError = std::current_exception();
+                }
+            });
             browser = std::make_unique<BrowserPilot>();
             browser->prepare(staging, options.projectRoot);
             std::cout << "STARTUP_BROWSER_PREPARED elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
             browser->launch(firewall);
             std::cout << "STARTUP_FORM_READY elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
             config = browser->profile();
+            joinTap();
+            if (tapError)
+                std::rethrow_exception(tapError);
+            std::cout << "STARTUP_TAP elapsed_ms=" << tapElapsedMs << std::endl;
+        } else {
+            tap.create();
+            std::cout << "STARTUP_TAP elapsed_ms=" << GetTickCount64() - startupStarted << std::endl;
+            firewall.install(staging.executable.wstring(), &tap.identity);
         }
         {
             std::ofstream file(staging.profile, std::ios::binary);
@@ -635,7 +662,7 @@ int connectSession(const Options &options) {
         auto deadline = GetTickCount64() + 30000;
         sockaddr_in remote{};
         int remoteLength = sizeof(remote);
-        while (!readable(listener.s, 200)) {
+        while (!readable(listener.s, 50)) {
             require(!cancelled && openvpn.running() && GetTickCount64() < deadline,
                     "OpenVPN did not establish its management channel");
         }
@@ -689,7 +716,7 @@ int connectSession(const Options &options) {
                 return 0;
             }
             // Drain management events even after process exit, otherwise AUTH_FAILED/FATAL can be lost.
-            for (auto &line : management.poll(200)) {
+            for (auto &line : management.poll(50)) {
                 auto diagnostic = safeDiagnostic(line);
                 if (!diagnostic.empty()) {
                     lastDiagnostic = diagnostic;
@@ -738,6 +765,9 @@ int connectSession(const Options &options) {
                     wipe(username);
                     wipe(password);
                     authSent = true;
+                    // Preparer le relais public pendant la negociation distante d'OpenVPN (aucune requete reseau).
+                    if (options.browserMode && publicRelay.port == 0)
+                        publicRelay.start(job, firewall, staging, usualNetwork, token);
                     deadline = GetTickCount64() + (options.localManagementTest ? 15000 : 90000);
                 } else if (line.rfind(">PASSWORD:", 0) == 0)
                     throw std::runtime_error(
@@ -772,7 +802,7 @@ int connectSession(const Options &options) {
             } catch (const std::exception &) {
                 require(!cancelled && openvpn.running() && GetTickCount64() < addressDeadline,
                         "VPN IPv4 address did not become preferred and usable within 10 seconds");
-                Sleep(100);
+                Sleep(25);
             }
         }
         std::cout << "VPN_ADDRESS_PREFERRED\n";
@@ -799,7 +829,8 @@ int connectSession(const Options &options) {
         staging.allowUserRead();
         if (options.browserMode) {
             require(usualNetwork.luid != vpn.luid, "Public network must be distinct from the protected VPN");
-            publicRelay.start(job, firewall, staging, usualNetwork, token);
+            if (publicRelay.port == 0)
+                publicRelay.start(job, firewall, staging, usualNetwork, token);
             firewall.allowBrowserProxy(staging.executable.wstring(), publicRelay.port);
             std::cout << "PUBLIC_RELAY_READY interface=" << usualNetwork.index << " source=" << ipText(usualNetwork.address)
                       << " protected_services=VPN public_services=usual_network" << std::endl;

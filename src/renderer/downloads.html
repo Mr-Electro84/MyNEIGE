@@ -9,21 +9,17 @@
   <script src="downloads.js" defer></script>
 </head>
 <body>
-  <header>
-    <div><p class="brand">MyNEIGE</p><h1>Téléchargements</h1></div>
-    <button id="close" class="secondary" type="button">Fermer</button>
+  <header class="downloads-header">
+    <div class="title-group">
+      <h1>Téléchargements</h1>
+      <span id="summary" class="active-badge" role="status" aria-live="polite" hidden></span>
+    </div>
+    <button id="cancel-all" class="link-button danger" type="button" hidden>Tout annuler</button>
   </header>
-  <div class="toolbar">
-    <p id="summary" role="status" aria-live="polite">Téléchargements de cette session</p>
-    <button id="cancel-all" class="secondary" type="button" hidden>Annuler les transferts en cours</button>
-  </div>
+  <p id="message" class="error-banner" role="status" aria-live="polite"></p>
   <main aria-label="Liste des téléchargements">
-    <p id="empty">Aucun téléchargement pour cette session.<br>Les fichiers téléchargés apparaîtront ici.</p>
+    <p id="empty">Aucun téléchargement pour le moment.</p>
     <ol id="downloads"></ol>
   </main>
-  <footer>
-    <p id="message" role="status" aria-live="polite"></p>
-    <p class="note">Historique récent de cette session. Fermer cette fenêtre laisse les transferts continuer.</p>
-  </footer>
 </body>
 </html>

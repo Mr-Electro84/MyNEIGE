@@ -1,5 +1,6 @@
 #include "platform.hpp"
 #include <aclapi.h>
+#include <mutex>
 #include <tlhelp32.h>
 #include <shlobj.h>
 
@@ -124,16 +125,28 @@ Handle restrictedToken() {
 }
 void grantUserRead(const std::filesystem::path &path) {
     // Owner and writable ACEs remain administrative; the session user gets only read/execute.
-    auto sddl = L"O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;" + currentUserSid() + L")";
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    require(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr) !=
-                0,
-            "Cannot create read-only session ACL");
-    std::unique_ptr<void, decltype(&LocalFree)> cleanup(descriptor, LocalFree);
+    const auto sid = currentUserSid();
+    std::shared_ptr<void> descriptor;
+    {
+        static std::mutex mutex;
+        static std::wstring cachedSid;
+        static std::shared_ptr<void> cachedDescriptor;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (cachedSid != sid || !cachedDescriptor) {
+            auto sddl = L"O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;" + sid + L")";
+            PSECURITY_DESCRIPTOR raw = nullptr;
+            require(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &raw,
+                                                                         nullptr) != 0,
+                    "Cannot create read-only session ACL");
+            cachedDescriptor = std::shared_ptr<void>(raw, LocalFree);
+            cachedSid = sid;
+        }
+        descriptor = cachedDescriptor;
+    }
     require(SetFileSecurityW(path.c_str(),
                              OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
                                  PROTECTED_DACL_SECURITY_INFORMATION,
-                             descriptor) != 0,
+                             descriptor.get()) != 0,
             "Cannot grant read-only session access");
 }
 int privilegeTest() {

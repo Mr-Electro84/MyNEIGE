@@ -1,28 +1,7 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, session, Menu, dialog, net: electronNet, shell, screen } = require('electron');
-const path = require('node:path');
-const fs = require('node:fs');
+const { app } = require('electron');
 const net = require('node:net');
 const dgram = require('node:dgram');
-const readline = require('node:readline');
-const { spawn } = require('node:child_process');
-const { pathToFileURL } = require('node:url');
-const { START_URL, allowedURL, validateCredentials } = require('./policy');
-const { CasPrefill, registerCasIPC } = require('./cas-prefill');
-const { createProtectedWindow } = require('./protected-window');
-const { createDownloads } = require('./downloads');
-const { createDownloadsWindow } = require('./downloads-window');
-const { protectRequests } = require('./session-policy');
-const { NativeVault } = require('./native-vault');
-const { createVpnProfile, registerProfileIPC } = require('./vpn-profile');
-const { APP_ICON } = require('./app-icon');
-const { helpMenu } = require('./about');
-const { networkErrors, networkError, requestMetadata } = require('./network-diagnostics');
-const { createSessionLifecycle } = require('./session-lifecycle');
-const { createUpdateService, createUpdateTransport, UPDATE_CHECK_ENABLED } = require('./updates');
-const { createUpdateToast } = require('./update-toast');
-const { createSshWindow } = require('./ssh-window');
-const metadata = require('../../package.json');
 
 // Network restrictions already exist in WFP before this process starts.
 app.enableSandbox();
@@ -38,24 +17,109 @@ app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_pro
 app.commandLine.appendSwitch('disable-features', 'DnsOverHttps,MediaRouter');
 app.commandLine.appendSwitch('disable-breakpad');
 app.commandLine.appendSwitch('disable-crash-reporter');
+
+const isNetworkChild = process.argv.includes('--myneige-network-child');
+let channel;
+const send = value => (channel || process.stdout).write(`${value}\n`);
+
+function tcp(host, port, denied) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error('probe-timeout')); }, 3000);
+    socket.once('connect', () => { clearTimeout(timer); socket.destroy(); denied ? reject(new Error('unexpected-network-access')) : resolve(); });
+    socket.once('error', error => {
+      clearTimeout(timer); socket.destroy();
+      const code = /^[A-Z_]{1,30}$/.test(error.code || '') ? error.code : 'OTHER';
+      if (!isNetworkChild) send(`BROWSER_PROBE TCP_RESULT ${code}`);
+      denied && error.code === 'EACCES' ? resolve() : reject(new Error('unexpected-probe-error'));
+    });
+  });
+}
+function udp(port, ipv6 = false) {
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket(ipv6 ? 'udp6' : 'udp4');
+    const timer = setTimeout(() => { socket.close(); reject(new Error('udp-probe-timeout')); }, 3000);
+    socket.send(Buffer.from('MyNEIGE probe'), port, ipv6 ? '::1' : '127.0.0.1', error => {
+      clearTimeout(timer); socket.close();
+      if (!isNetworkChild) send(`BROWSER_PROBE UDP_RESULT ${error && /^[A-Z_]{1,30}$/.test(error.code || '') ? error.code : 'NO_ERROR'}`);
+      // Unconnected UDP may report successful submission even when WFP drops it.
+      // The native supervisor separately proves that its positively tested receivers got no datagram.
+      !error || error.code === 'EACCES' ? resolve() : reject(new Error('udp-probe-error'));
+    });
+  });
+}
+async function quarantineTests(v4, v6) {
+  if (!isNetworkChild) send('BROWSER_STAGE TEST_TCP4');
+  if (!isNetworkChild) send('BROWSER_STAGE TEST_TCP6');
+  if (!isNetworkChild) send('BROWSER_STAGE TEST_UDP');
+  await Promise.all([tcp('127.0.0.1', v4, true), tcp('::1', v6, true), udp(v4), udp(v6, true)]);
+}
+
+if (isNetworkChild) {
+  // Traiter la sonde enfant immediatement, sans charger les modules applicatifs.
+  const offset = process.argv.indexOf('--myneige-network-child');
+  quarantineTests(Number(process.argv[offset + 1]), Number(process.argv[offset + 2]))
+    .then(() => { send('CHILD_BLOCKED'); app.exit(0); })
+    .catch(() => app.exit(1));
+  return;
+}
+
+const { BrowserWindow, ipcMain, session, Menu, dialog, net: electronNet, shell, screen } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const readline = require('node:readline');
+const { spawn } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+const { START_URL, allowedURL, validateCredentials } = require('./policy');
+const { CasPrefill, registerCasIPC } = require('./cas-prefill');
+const { NativeVault } = require('./native-vault');
+const { createVpnProfile, registerProfileIPC } = require('./vpn-profile');
+const { APP_ICON } = require('./app-icon');
+const { helpMenu } = require('./about');
+const { networkErrors, networkError, requestMetadata } = require('./network-diagnostics');
+const { createSessionLifecycle } = require('./session-lifecycle');
+const metadata = require('../../package.json');
+
 Menu.setApplicationMenu(null);
 let form, webSession, remote, proxyPort, proxySecret, authPending = false, stopping = false, testMode = false;
 const formPath = path.join(__dirname, '../renderer/index.html');
 const formURL = pathToFileURL(formPath).href;
-let channel;
-const send = value => (channel || process.stdout).write(`${value}\n`);
 let vpnReady = false, downloads, downloadsWindow, sessionLifecycle, updates, updateToast, formSession;
 let sshTerminal;
 let vault, profile, vaultBusy = false, vaultEpoch = 0, rememberPending, rememberTimer;
+let vaultStatusInFlight, lastVaultStatus, lastVaultStatusAt = 0;
+function invalidateVaultStatus() { lastVaultStatus = undefined; lastVaultStatusAt = 0; }
 function clearRemember() {
   clearTimeout(rememberTimer); rememberTimer = undefined;
   rememberPending?.user.fill(0); rememberPending?.password.fill(0); rememberPending = undefined;
 }
 function vaultState(value) { if (form && !form.isDestroyed()) form.webContents.send('myneige:vault-state', value); }
-async function vaultStatus(message) {
+async function vaultStatus(message, { fresh = false } = {}) {
   if (!vault) return { saved: false, hello: false, available: false };
-  try { const status = { ...await vault.status(), available: true, message }; vaultState(status); return status; }
-  catch { const status = { saved: false, hello: false, available: false, message: 'UNAVAILABLE' }; vaultState(status); return status; }
+  if (!fresh && !message && vaultStatusInFlight) return vaultStatusInFlight;
+  if (!fresh && !message && lastVaultStatus && (Date.now() - lastVaultStatusAt < 5000)) {
+    vaultState(lastVaultStatus);
+    return lastVaultStatus;
+  }
+  const promise = (async () => {
+    try {
+      const base = { ...await vault.status(), available: true };
+      lastVaultStatus = base; lastVaultStatusAt = Date.now();
+      const status = message ? { ...base, message } : base;
+      vaultState(status);
+      return status;
+    } catch {
+      invalidateVaultStatus();
+      const status = { saved: false, hello: false, available: false, message: 'UNAVAILABLE' };
+      vaultState(status);
+      return status;
+    }
+  })();
+  if (!message) {
+    vaultStatusInFlight = promise;
+    promise.finally(() => { if (vaultStatusInFlight === promise) vaultStatusInFlight = undefined; });
+  }
+  return promise;
 }
 const prefillOwners = new WeakMap();
 const casPrefill = new CasPrefill({ ready: () => vpnReady && !stopping, report: status => {
@@ -76,41 +140,6 @@ function state(value) { if (form && !form.isDestroyed()) form.webContents.send('
 function trusted(event) {
   return form && event.sender === form.webContents && event.senderFrame === form.webContents.mainFrame && event.senderFrame.url === formURL;
 }
-function tcp(host, port, denied) {
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host, port });
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error('probe-timeout')); }, 3000);
-    socket.once('connect', () => { clearTimeout(timer); socket.destroy(); denied ? reject(new Error('unexpected-network-access')) : resolve(); });
-    socket.once('error', error => {
-      clearTimeout(timer); socket.destroy();
-      const code = /^[A-Z_]{1,30}$/.test(error.code || '') ? error.code : 'OTHER';
-      if (!process.argv.includes('--myneige-network-child')) send(`BROWSER_PROBE TCP_RESULT ${code}`);
-      denied && error.code === 'EACCES' ? resolve() : reject(new Error('unexpected-probe-error'));
-    });
-  });
-}
-function udp(port, ipv6 = false) {
-  return new Promise((resolve, reject) => {
-    const socket = dgram.createSocket(ipv6 ? 'udp6' : 'udp4');
-    const timer = setTimeout(() => { socket.close(); reject(new Error('udp-probe-timeout')); }, 3000);
-    socket.send(Buffer.from('MyNEIGE probe'), port, ipv6 ? '::1' : '127.0.0.1', error => {
-      clearTimeout(timer); socket.close();
-      if (!process.argv.includes('--myneige-network-child')) send(`BROWSER_PROBE UDP_RESULT ${error && /^[A-Z_]{1,30}$/.test(error.code || '') ? error.code : 'NO_ERROR'}`);
-      // Unconnected UDP may report successful submission even when WFP drops it.
-      // The native supervisor separately proves that its positively tested receivers got no datagram.
-      !error || error.code === 'EACCES' ? resolve() : reject(new Error('udp-probe-error'));
-    });
-  });
-}
-async function quarantineTests(v4, v6) {
-  if (!process.argv.includes('--myneige-network-child')) send('BROWSER_STAGE TEST_TCP4');
-  await tcp('127.0.0.1', v4, true);
-  if (!process.argv.includes('--myneige-network-child')) send('BROWSER_STAGE TEST_TCP6');
-  await tcp('::1', v6, true);
-  if (!process.argv.includes('--myneige-network-child')) send('BROWSER_STAGE TEST_UDP');
-  await udp(v4);
-  await udp(v6, true);
-}
 async function testChild(v4, v6) {
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [__filename, '--myneige-network-child', String(v4), String(v6)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
@@ -121,21 +150,14 @@ async function testChild(v4, v6) {
     setTimeout(() => { if (child.exitCode === null) { child.kill(); reject(new Error('child-timeout')); } }, 15000).unref();
   });
 }
-if (process.argv.includes('--myneige-network-child')) {
-  const offset = process.argv.indexOf('--myneige-network-child');
-  quarantineTests(Number(process.argv[offset + 1]), Number(process.argv[offset + 2]))
-    .then(() => { send('CHILD_BLOCKED'); app.exit(0); })
-    .catch(() => app.exit(1));
-} else {
-  const pipeArgument = process.argv.find(value => value.startsWith('--myneige-pipe='));
-  if (!pipeArgument || !/^\\\\\.\\pipe\\MyNEIGE-[a-f0-9]{32}$/.test(pipeArgument.slice('--myneige-pipe='.length))) app.exit(1);
-  channel = net.createConnection({ path: pipeArgument.slice('--myneige-pipe='.length) });
-  channel.on('error', () => shutdown());
-  const lines = readline.createInterface({ input: channel, crlfDelay: Infinity });
-  let sequence = Promise.resolve();
-  lines.on('line', line => { sequence = sequence.then(() => control(line)).catch(error => { diagnostic(error); send('UI_ERROR INITIALIZATION'); shutdown(true); }); });
-  lines.on('close', () => { send('BROWSER_STAGE CONTROL_EOF'); state('BLOCKED'); shutdown(); });
-}
+const pipeArgument = process.argv.find(value => value.startsWith('--myneige-pipe='));
+if (!pipeArgument || !/^\\\\\.\\pipe\\MyNEIGE-[a-f0-9]{32}$/.test(pipeArgument.slice('--myneige-pipe='.length))) app.exit(1);
+channel = net.createConnection({ path: pipeArgument.slice('--myneige-pipe='.length) });
+channel.on('error', () => shutdown());
+const lines = readline.createInterface({ input: channel, crlfDelay: Infinity });
+let sequence = Promise.resolve();
+lines.on('line', line => { sequence = sequence.then(() => control(line)).catch(error => { diagnostic(error); send('UI_ERROR INITIALIZATION'); shutdown(true); }); });
+lines.on('close', () => { send('BROWSER_STAGE CONTROL_EOF'); state('BLOCKED'); shutdown(); });
 async function control(line) {
   const parts = line.split(' ');
   if (parts[0] === 'BOOT' && parts.length === 4 && !form) {
@@ -157,16 +179,19 @@ async function control(line) {
         properties: ['openFile', 'dontAddToRecent'], filters: [{ name: 'Profil OpenVPN', extensions: ['ovpn'] }] });
       return result.canceled ? undefined : result.filePaths[0];
     } });
-    await app.whenReady();
+    // Executer les sondes de quarantaine, la sonde enfant et le statut du coffre en parallele d'app.whenReady().
+    const readyPromise = app.whenReady();
+    const quarantinePromise = quarantineTests(v4, v6);
+    const childPromise = testChild(v4, v6);
+    quarantinePromise.catch(() => {});
+    childPromise.catch(() => {});
+    const initialVaultPromise = vaultStatus();
+    await readyPromise;
     send('BROWSER_STAGE APP_READY');
-    await quarantineTests(v4, v6);
-    send('BROWSER_STAGE NETWORK_BLOCKED');
-    await testChild(v4, v6);
-    send('BROWSER_STAGE CHILD_BLOCKED');
     const localSession = session.fromPartition(`form-${Date.now()}`, { cache: false });
     formSession = localSession;
     localSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file:') }));
-    form = new BrowserWindow({ title: 'MyNEIGE · Version Alpha', icon: APP_ICON, width: 1120, height: 900, show: !testMode,
+    form = new BrowserWindow({ title: 'MyNEIGE · Version Alpha', icon: APP_ICON, width: 520, height: 720, minWidth: 420, minHeight: 540, show: false,
       webPreferences: { session: localSession, preload: path.join(__dirname, '../preload/form.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
     send('BROWSER_STAGE FORM_CREATED');
     form.setMenu(Menu.buildFromTemplate([helpMenu(form, undefined, { checkUpdates: manualUpdateCheck })]));
@@ -175,19 +200,24 @@ async function control(line) {
     form.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     form.webContents.on('will-navigate', event => event.preventDefault());
     form.on('closed', () => { form = null; if (!stopping) { send('UI_STOP'); shutdown(); } });
-    await form.loadFile(formPath);
+    const formLoadedPromise = form.loadFile(formPath);
     sessionLifecycle = createSessionLifecycle({ BrowserWindow, ipcMain, localSession, ready: () => vpnReady && !stopping,
       send, stop: () => { send('UI_STOP'); shutdown(); }, expired: expireSession,
       extended: () => state('SESSION_EXTENDED'), show: !testMode });
-    await vaultStatus();
+    await Promise.all([quarantinePromise, childPromise, formLoadedPromise]);
+    send('BROWSER_STAGE NETWORK_BLOCKED');
+    send('BROWSER_STAGE CHILD_BLOCKED');
     send('BROWSER_STAGE FORM_FILE_LOADED');
     if (testMode) {
+      await initialVaultPromise;
       // A hidden compositor may refuse screenshots; sandbox and network probes
       // below remain mandatory regardless of this optional visual artifact.
       try {
         fs.mkdirSync(app.getPath('userData'), { recursive: true });
         fs.writeFileSync(path.join(app.getPath('userData'), 'form-preview.png'), (await form.webContents.capturePage()).toPNG());
       } catch { send('BROWSER_STAGE SCREENSHOT_UNAVAILABLE'); }
+    } else if (form && !form.isDestroyed()) {
+      form.show();
     }
     send('BROWSER_STAGE FORM_LOADED');
     send('UI_NETWORK_BLOCKED');
@@ -215,6 +245,7 @@ async function control(line) {
   } else if (line === 'TEST_BROWSER_FEATURES' && form && testMode) {
     // La fixture possède sa propre fenêtre et son IPC ; libérer ceux du test proxy précédent.
     downloadsWindow?.dispose(); downloads?.dispose(); downloadsWindow = undefined; downloads = undefined;
+    const { createProtectedWindow } = require('./protected-window');
     await require('./browser-features-test').run({ session, CasPrefill, directory: path.join(app.getPath('userData'), 'download-fixtures'),
       protectedWindow: (browserSession, prefiller, fixtureDownloads, ready, openExternal) => createProtectedWindow({ BrowserWindow,
         session: browserSession, prefiller, owners: prefillOwners, downloads: fixtureDownloads, ready, openExternal, show: false }) });
@@ -284,10 +315,14 @@ async function control(line) {
     }
     if (rememberPending) {
       const credentials = { username: rememberPending.user.toString('utf8'), password: rememberPending.password.toString('utf8') };
+      const fingerprint = profile.fingerprint();
       clearRemember();
-      try { await vault.save(credentials, profile.fingerprint()); await vaultStatus('SAVED'); }
-      catch { vaultState({ message: 'SAVE_FAILED' }); }
-      finally { credentials.username = ''; credentials.password = ''; }
+      // Sauvegarder dans le coffre en parallele de l'ouverture de la fenetre protegee.
+      void (async () => {
+        try { await vault.save(credentials, fingerprint); invalidateVaultStatus(); await vaultStatus('SAVED', { fresh: true }); }
+        catch { vaultState({ message: 'SAVE_FAILED' }); }
+        finally { credentials.username = ''; credentials.password = ''; }
+      })();
     }
     await openProtectedSession();
     state(casPrefill.completed ? 'CAS_PREFILLED' : 'READY');
@@ -311,7 +346,7 @@ ipcMain.handle('myneige:connect', (event, credentials, remember = false) => {
   }
   return submitCredentials(credentials);
 });
-ipcMain.handle('myneige:vault-status', event => { if (!trusted(event)) throw new Error('Action refusée.'); return vaultStatus(); });
+ipcMain.handle('myneige:vault-status', event => { if (!trusted(event)) throw new Error('Action refusée.'); return vaultStatus(undefined, { fresh: testMode }); });
 ipcMain.handle('myneige:vault-unlock', async event => {
   if (!trusted(event) || !authPending || vaultBusy || stopping) throw new Error('Action refusée.');
   vaultBusy = true; const epoch = vaultEpoch;
@@ -331,7 +366,7 @@ ipcMain.handle('myneige:vault-forget', async event => {
   if (!trusted(event) || stopping) throw new Error('Action refusée.');
   ++vaultEpoch; clearRemember(); casPrefill.clear(); vault.cancelActive();
   sshTerminal?.invalidate();
-  try { await vault.forget(); return await vaultStatus('DELETED'); }
+  try { await vault.forget(); invalidateVaultStatus(); return await vaultStatus('DELETED', { fresh: true }); }
   catch { vaultState({ message: 'DELETE_FAILED' }); return { message: 'DELETE_FAILED' }; }
 });
 ipcMain.on('myneige:disconnect', event => { if (trusted(event)) { send('UI_STOP'); shutdown(); } });
@@ -344,6 +379,9 @@ app.on('login', (event, _contents, _details, info, callback) => {
   else callback();
 });
 async function openProtectedSession() {
+  const { createDownloads } = require('./downloads');
+  const { createDownloadsWindow } = require('./downloads-window');
+  const { protectRequests } = require('./session-policy');
   webSession = session.fromPartition(`navigation-${Date.now()}`, { cache: false });
   webSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   webSession.setPermissionCheckHandler(() => false);
@@ -364,9 +402,8 @@ async function openProtectedSession() {
     if (details.resourceType === 'mainFrame') send(`UI_NET_ERROR ${error}`);
   });
   await webSession.setProxy({ mode: 'fixed_servers', proxyRules: `http=127.0.0.1:${proxyPort};https=127.0.0.1:${proxyPort}`, proxyBypassRules: '<-loopback>' });
-  for (const url of [START_URL, 'https://cas.univ-avignon.fr/', 'https://127.0.0.1/']) {
-    if (await webSession.resolveProxy(url) !== `PROXY 127.0.0.1:${proxyPort}`) throw new Error('proxy-fallback');
-  }
+  const resolvedProxies = await Promise.all([START_URL, 'https://cas.univ-avignon.fr/', 'https://127.0.0.1/'].map(url => webSession.resolveProxy(url)));
+  if (resolvedProxies.some(value => value !== `PROXY 127.0.0.1:${proxyPort}`)) throw new Error('proxy-fallback');
   await webSession.closeAllConnections();
   remote = protectedWindow();
   remote.webContents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
@@ -375,6 +412,7 @@ async function openProtectedSession() {
   await remote.loadURL(START_URL);
 }
 function protectedWindow(browserSession = webSession, prefiller = casPrefill) {
+  const { createProtectedWindow } = require('./protected-window');
   return createProtectedWindow({ BrowserWindow, session: browserSession, prefiller, owners: prefillOwners, show: !testMode,
     downloads: browserSession === webSession ? downloads : undefined, ready: () => (testMode || vpnReady) && !stopping,
     mailReport: metadata => send(`UI_MAIL_SSO ${metadata}`), checkUpdates: manualUpdateCheck,
@@ -382,6 +420,7 @@ function protectedWindow(browserSession = webSession, prefiller = casPrefill) {
 }
 async function openPedagoTerminal(parent) {
   if (!vpnReady || stopping || testMode) return;
+  const { createSshWindow } = require('./ssh-window');
   sshTerminal ??= createSshWindow({ BrowserWindow, ipcMain, dialog, localSession: formSession,
     vault: new NativeVault(vault.executable), fingerprint: () => profile.fingerprint(),
     ready: () => vpnReady && !stopping,
@@ -391,12 +430,14 @@ async function openPedagoTerminal(parent) {
 }
 function stopSsh() { sshTerminal?.dispose(); sshTerminal = undefined; }
 function ensureUpdateToast() {
+  const { createUpdateToast } = require('./update-toast');
   updateToast ??= createUpdateToast({ BrowserWindow, ipcMain, screen, dialog, localSession: formSession,
     action: choice => updates?.action(choice) ?? { ok: false }, show: !testMode });
   return updateToast;
 }
 async function manualUpdateCheck() {
   if (stopping || !form || form.isDestroyed()) return;
+  const { UPDATE_CHECK_ENABLED } = require('./updates');
   const toast = ensureUpdateToast();
   if (!UPDATE_CHECK_ENABLED) { await toast.status('coming'); return; }
   if (!vpnReady) { await toast.status('unavailable'); return; }
@@ -407,6 +448,7 @@ async function manualUpdateCheck() {
   } catch { await toast.status('error'); }
 }
 function startUpdates(automatic = true) {
+  const { createUpdateService, createUpdateTransport, UPDATE_CHECK_ENABLED } = require('./updates');
   if (!UPDATE_CHECK_ENABLED) return;
   if (updates) return;
   const transport = createUpdateTransport({ net: electronNet,

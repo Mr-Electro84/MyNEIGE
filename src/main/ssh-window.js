@@ -69,7 +69,7 @@ function createSshWindow({ BrowserWindow, ipcMain, dialog, localSession, vault, 
     return new Promise(resolve => {
       resolvePrompt = resolve;
       const current = promptWindow = secureWindow({ parent: window, modal: true, resizable: false,
-        title: 'MyNEIGE · Connexion au serveur pédagogique', width: 510, height: 490 }, 'ssh-credentials.js');
+        title: 'MyNEIGE · Connexion au serveur pédagogique', width: 420, height: 370 }, 'ssh-credentials.js');
       current.once('closed', () => { if (promptWindow === current) finishPrompt(); });
       current.loadFile(credentialsFile).then(() => {
         if (promptWindow === current && alive() && show) current.show();

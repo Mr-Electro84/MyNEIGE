@@ -12,10 +12,10 @@ function Assert-PlatformReject([scriptblock]$Action, [string]$Message) {
 }
 $native = Get-MyneigeNativeArchitecture
 Assert-Platform ($native -in @('X64','Arm64')) 'Architecture native introuvable.'
-Assert-Platform ([MyNeige.NativePlatform]::ArchitectureName(0xAA64) -ceq 'Arm64') 'Un hote ARM64 doit rester ARM64 sous emulation.'
-Assert-Platform ([MyNeige.NativePlatform]::ArchitectureName(0x8664) -ceq 'X64') 'Regression de la detection AMD64.'
-Assert-PlatformReject { [MyNeige.NativePlatform]::ArchitectureName(0x014c) } 'Windows x86 doit etre refuse.'
-Assert-PlatformReject { [MyNeige.NativePlatform]::ArchitectureName(0) } 'Une architecture inconnue doit etre refusee.'
+Assert-Platform ((ConvertTo-MyneigeArchitectureName 0xAA64) -ceq 'Arm64') 'Un hote ARM64 doit rester ARM64 sous emulation.'
+Assert-Platform ((ConvertTo-MyneigeArchitectureName 0x8664) -ceq 'X64') 'Regression de la detection AMD64.'
+Assert-PlatformReject { ConvertTo-MyneigeArchitectureName 0x014c } 'Windows x86 doit etre refuse.'
+Assert-PlatformReject { ConvertTo-MyneigeArchitectureName 0 } 'Une architecture inconnue doit etre refusee.'
 foreach ($architecture in @('X64','Arm64')) {
     Assert-MyneigeHost -Architecture $architecture -WindowsBuild 22000
     $checks++

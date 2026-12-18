@@ -1,6 +1,7 @@
 #include <initguid.h>
 #include "platform.hpp"
 #include "../shared/hash.hpp"
+#include <mutex>
 #include <userenv.h>
 #include <aclapi.h>
 #include <shlobj.h>
@@ -191,6 +192,12 @@ std::string Child::line(DWORD milliseconds) {
 }
 std::string Child::pollLine() {
     for (;;) {
+        auto newline = pendingOutput.find('\n');
+        if (newline != std::string::npos) {
+            auto result = trim(pendingOutput.substr(0, newline));
+            pendingOutput.erase(0, newline + 1);
+            return result;
+        }
         DWORD available = 0;
         if (!PeekNamedPipe(output.h, nullptr, 0, nullptr, &available, nullptr)) {
             WaitForSingleObject(process.h, 200);
@@ -198,20 +205,14 @@ std::string Child::pollLine() {
             GetExitCodeProcess(process.h, &code);
             throw std::runtime_error("Child control pipe closed (process exit " + std::to_string(code) + ")");
         }
-        if (available) {
-            char c = 0;
-            DWORD got = 0;
-            require(ReadFile(output.h, &c, 1, &got, nullptr) && got, "Child pipe read failed");
-            if (c == '\n') {
-                auto result = trim(pendingOutput);
-                wipe(pendingOutput);
-                return result;
-            }
-            pendingOutput += c;
-            require(pendingOutput.size() < 16384, "Child control line too large");
-        } else {
-            return {};
-        }
+        if (!available) return {};
+        char chunk[4096]{};
+        const DWORD toRead = std::min<DWORD>(available, static_cast<DWORD>(sizeof(chunk)));
+        DWORD got = 0;
+        require(ReadFile(output.h, chunk, toRead, &got, nullptr) && got, "Child pipe read failed");
+        pendingOutput.append(chunk, got);
+        SecureZeroMemory(chunk, sizeof(chunk));
+        require(pendingOutput.size() < 16384, "Child control line too large");
     }
 }
 Job::Job() : handle(CreateJobObjectW(nullptr, nullptr)) {
@@ -329,18 +330,45 @@ void verifyProtectedDirectory(const std::filesystem::path &directory, bool runti
                              nullptr, &dacl, nullptr, &descriptor),
              "Read staging ACL");
     std::unique_ptr<void, decltype(&LocalFree)> cleanup(descriptor, LocalFree);
-    BYTE adminBuffer[SECURITY_MAX_SID_SIZE];
-    DWORD length = sizeof(adminBuffer);
-    require(CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminBuffer, &length) != 0 &&
-                EqualSid(owner, adminBuffer),
-            "Staging owner must be Administrators; refusing existing directory");
+    static const auto adminSid = [] {
+        Bytes buffer(SECURITY_MAX_SID_SIZE);
+        DWORD length = static_cast<DWORD>(buffer.size());
+        require(CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, buffer.data(), &length) != 0,
+                "Cannot create Administrators SID");
+        buffer.resize(length);
+        return buffer;
+    }();
+    static const auto systemSid = [] {
+        Bytes buffer(SECURITY_MAX_SID_SIZE);
+        DWORD length = static_cast<DWORD>(buffer.size());
+        require(CreateWellKnownSid(WinLocalSystemSid, nullptr, buffer.data(), &length) != 0,
+                "Cannot create SYSTEM SID");
+        buffer.resize(length);
+        return buffer;
+    }();
+    auto cachedUserSid = []() -> Bytes {
+        const auto sidText = currentUserSid();
+        static std::mutex mutex;
+        static std::wstring cachedText;
+        static Bytes cachedBytes;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (cachedText != sidText || cachedBytes.empty()) {
+            PSID raw = nullptr;
+            require(ConvertStringSidToSidW(sidText.c_str(), &raw) != 0, "Cannot decode staging user SID");
+            std::unique_ptr<void, decltype(&LocalFree)> cleanup(raw, LocalFree);
+            const DWORD length = GetLengthSid(raw);
+            cachedBytes.resize(length);
+            std::memcpy(cachedBytes.data(), raw, length);
+            cachedText = sidText;
+        }
+        return cachedBytes;
+    };
+    const auto userSidBytes = cachedUserSid();
+    PSID adminPtr = const_cast<BYTE *>(adminSid.data());
+    PSID systemPtr = const_cast<BYTE *>(systemSid.data());
+    PSID userSid = const_cast<BYTE *>(userSidBytes.data());
+    require(EqualSid(owner, adminPtr), "Staging owner must be Administrators; refusing existing directory");
     require(dacl && (dacl->AceCount == 2 || dacl->AceCount == 3), "Unexpected staging ACL");
-    PSID userSid = nullptr;
-    require(ConvertStringSidToSidW(currentUserSid().c_str(), &userSid) != 0, "Cannot decode staging user SID");
-    std::unique_ptr<void, decltype(&LocalFree)> userCleanup(userSid, LocalFree);
-    BYTE systemBuffer[SECURITY_MAX_SID_SIZE];
-    length = sizeof(systemBuffer);
-    require(CreateWellKnownSid(WinLocalSystemSid, nullptr, systemBuffer, &length) != 0, "Cannot create SYSTEM SID");
     bool admin = false, system = false;
     for (DWORD i = 0; i < dacl->AceCount; ++i) {
         void *ace = nullptr;
@@ -350,16 +378,16 @@ void verifyProtectedDirectory(const std::filesystem::path &directory, bool runti
         auto sid = &allowed->SidStart;
         // Runtime caches contain only public application binaries. Administrative cleanup may
         // remove another user's cache, but must still reject every non-administrative write ACE.
-        if (EqualSid(sid, userSid) || (runtimeCacheCleanup && !EqualSid(sid, adminBuffer) &&
-                                      !EqualSid(sid, systemBuffer))) {
+        if (EqualSid(sid, userSid) || (runtimeCacheCleanup && !EqualSid(sid, adminPtr) &&
+                                      !EqualSid(sid, systemPtr))) {
             require((allowed->Mask & ~(FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)) == 0,
                     "Staging user must have read/execute access only");
             continue;
         }
         require((allowed->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS, "Unexpected staging administrative ACE");
-        if (EqualSid(sid, adminBuffer))
+        if (EqualSid(sid, adminPtr))
             admin = true;
-        else if (EqualSid(sid, systemBuffer))
+        else if (EqualSid(sid, systemPtr))
             system = true;
         else
             throw std::runtime_error("Unexpected staging principal");
@@ -564,6 +592,7 @@ Firewall::~Firewall() {
         FwpmEngineClose0(engine);
 }
 void Firewall::install(const std::wstring &executable, const Adapter *vpn) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
     FWPM_PROVIDER0 provider{};
     provider.providerKey = Provider;
     provider.displayData.name = const_cast<wchar_t *>(L"MyNEIGE PoC");
@@ -614,7 +643,25 @@ void Firewall::install(const std::wstring &executable, const Adapter *vpn) {
         throw;
     }
 }
+void Firewall::quarantineTunnel(const Adapter &vpn) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    require(owns && vpn.luid, "Session firewall must precede tunnel quarantine");
+    wincheck(FwpmTransactionBegin0(engine, 0), "Begin WFP tunnel quarantine transaction");
+    try {
+        uint64_t luid = vpn.luid;
+        auto iface = interfaceCondition(&luid);
+        addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWP_ACTION_BLOCK, 2, {iface},
+                  L"Other processes denied on MyNEIGE tunnel IPv4");
+        addFilter(engine, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWP_ACTION_BLOCK, 2, {iface},
+                  L"All IPv6 denied on MyNEIGE tunnel");
+        wincheck(FwpmTransactionCommit0(engine), "Commit WFP tunnel quarantine");
+    } catch (...) {
+        FwpmTransactionAbort0(engine);
+        throw;
+    }
+}
 void Firewall::allowVpn(const std::wstring &executable, const Adapter &vpn) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
     require(owns && vpn.address, "WFP quarantine must exist before authorizing the tunnel source");
     FWP_BYTE_BLOB *app = nullptr;
     wincheck(FwpmGetAppIdFromFileName0(executable.c_str(), &app), "Read isolated relay app ID");
@@ -635,6 +682,7 @@ void Firewall::allowVpn(const std::wstring &executable, const Adapter &vpn) {
     FwpmFreeMemory0(reinterpret_cast<void **>(&app));
 }
 void Firewall::allowPublicRelay(const std::wstring &executable, const Adapter &network) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
     require(owns && network.address, "Public relay requires an active protected session");
     FWP_BYTE_BLOB *app = nullptr;
     wincheck(FwpmGetAppIdFromFileName0(executable.c_str(), &app), "Read public relay app ID");
@@ -653,6 +701,7 @@ void Firewall::allowPublicRelay(const std::wstring &executable, const Adapter &n
     allowVpn(executable, network);
 }
 void Firewall::quarantineBrowser(const std::wstring &executable) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
     require(owns, "Session firewall must precede browser startup");
     FWP_BYTE_BLOB *app = nullptr;
     wincheck(FwpmGetAppIdFromFileName0(executable.c_str(), &app), "Read browser app ID");
@@ -667,6 +716,7 @@ void Firewall::quarantineBrowser(const std::wstring &executable) {
     FwpmFreeMemory0(reinterpret_cast<void **>(&app));
 }
 void Firewall::allowBrowserProxy(const std::wstring &executable, uint16_t port) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
     require(owns && port, "Browser proxy permit requires a live session");
     revokeBrowserProxy(executable);
     FWP_BYTE_BLOB *app = nullptr;
@@ -695,6 +745,7 @@ void Firewall::allowBrowserProxy(const std::wstring &executable, uint16_t port) 
     FwpmFreeMemory0(reinterpret_cast<void **>(&app));
 }
 void Firewall::revokeBrowserProxy(const std::wstring &executable) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
     auto found = browserPermits.find(executable);
     if (found != browserPermits.end()) {
         wincheck(FwpmFilterDeleteById0(engine, found->second), "Remove obsolete browser proxy permit");
@@ -702,6 +753,7 @@ void Firewall::revokeBrowserProxy(const std::wstring &executable) {
     }
 }
 void Firewall::clear() {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
     HANDLE enumeration = nullptr;
     // A zero actionMask matches no actions. Enumerate, then select our provider explicitly.
     wincheck(FwpmFilterCreateEnumHandle0(engine, nullptr, &enumeration),

@@ -85,7 +85,7 @@ function terminalSize(value) {
 }
 
 function createSshConnection({ port, secret, ready, verifyHost, onData, onState,
-  clientFactory = () => new (require('ssh2').Client)(), connectProxy = connectSshProxy }) {
+  clientFactory, connectProxy = connectSshProxy }) {
   let client, socket, stream, stopped = false, connected = false, pending = 0, inputPending = 0, authAttempted = false;
   let size = { cols: 100, rows: 30 }, keyboardAnswered = false;
   const controller = new AbortController();
@@ -107,9 +107,17 @@ function createSshConnection({ port, secret, ready, verifyHost, onData, onState,
       }
       try {
         onState('connecting');
+        let createClient = clientFactory;
+        if (!createClient) {
+          // Initialiser la crypto asynchrone (WASM Poly1305) de ssh2 avant d'ouvrir le tunnel.
+          const { Client } = require('ssh2');
+          await require('ssh2/lib/protocol/crypto').init;
+          if (stopped || !ready()) { stop(); return; }
+          createClient = () => new Client();
+        }
         socket = await connectProxy({ port, secret, signal: controller.signal });
         if (stopped || !ready()) { socket.destroy(); stop(); return; }
-        client = clientFactory();
+        client = createClient();
         // Tout événement d'erreur est absorbé ici ; aucun détail du protocole n'est journalisé.
         client.on('error', error => finish(error.level === 'client-authentication' ? 'authentication-failed' : 'error'));
         client.on('close', () => finish('closed'));
@@ -156,7 +164,8 @@ function createSshConnection({ port, secret, ready, verifyHost, onData, onState,
               error => { if (error.message === 'SSH_HOST_CHANGED') finish('host-changed'); callback(false); }
             ).catch(() => finish('error'));
           } });
-        socket.resume();
+        // Ne pas appeler socket.resume() ici : ssh2 reprend lui-même la socket
+        // après avoir attaché son écouteur 'data' dans cryptoInit.then(...).
       } catch { finish('error'); }
       finally { credentials.username = credentials.password = ''; }
     },

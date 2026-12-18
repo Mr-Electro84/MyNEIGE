@@ -16,20 +16,6 @@ static void copyReadOnlyTree(const std::filesystem::path &source, const std::fil
         grantUserRead(destination);
     }
 }
-static void copyJsDependency(const std::filesystem::path &source, const std::filesystem::path &destination) {
-    const DWORD attributes = GetFileAttributesW(source.c_str());
-    require(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT),
-            "Runtime dependency must not contain reparse points");
-    if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
-        std::filesystem::create_directories(destination);
-        grantUserRead(destination);
-        for (const auto &entry : std::filesystem::directory_iterator(source))
-            copyJsDependency(entry.path(), destination / entry.path().filename());
-    } else if (lower(utf8(source.extension().wstring())) != ".node") {
-        // Les accélérateurs natifs npm compilés pour Node ne sont pas chargés dans Electron.
-        copyReadOnlyTree(source, destination);
-    }
-}
 void BrowserPilot::prepare(const Staging &staging, const std::filesystem::path &projectRoot) {
     auto root = std::filesystem::absolute(projectRoot);
     auto runtime = root / L"resources/runtime";
@@ -41,25 +27,7 @@ void BrowserPilot::prepare(const Staging &staging, const std::filesystem::path &
     grantUserRead(browser);
     prepareRuntime(runtime, browser / L"runtime", staging.directory.parent_path());
     copyReadOnlyTree(root / L"src", browser / L"app");
-    auto modules = browser / L"node_modules";
-    require(std::filesystem::create_directory(modules), "Cannot create protected dependencies directory");
-    grantUserRead(modules);
-    std::ifstream dependencies(root / L"src/runtime-dependencies.txt");
-    require(bool(dependencies), "Missing runtime dependencies list");
-    std::string dependency;
-    while (std::getline(dependencies, dependency)) {
-        dependency = trim(dependency);
-        require(!dependency.empty() && dependency.size() <= 80 && dependency.front() != '/' &&
-                    dependency.find("..") == std::string::npos &&
-                    dependency.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789@/-") == std::string::npos,
-                "Invalid runtime dependency name");
-        auto relative = wide(dependency);
-        if (dependency.front() == '@') {
-            auto scope = modules / std::filesystem::path(relative).parent_path();
-            std::filesystem::create_directories(scope); grantUserRead(scope);
-        }
-        copyJsDependency(root / L"node_modules" / relative, modules / relative);
-    }
+    prepareDependencies(root, browser / L"node_modules", staging.directory.parent_path());
     copyReadOnlyTree(root / L"assets", browser / L"assets");
     copyReadOnlyTree(root / L"package.json", browser / L"package.json");
     copyReadOnlyTree(root / L"LICENSE", browser / L"LICENSE");
@@ -115,6 +83,16 @@ static Socket udpControl(uint16_t port, bool ipv6) {
             "Invalid UDP positive control");
     return server;
 }
+static bool anyReadable(SOCKET first, SOCKET second, long milliseconds) {
+    fd_set reads;
+    FD_ZERO(&reads);
+    FD_SET(first, &reads);
+    FD_SET(second, &reads);
+    timeval timeout{milliseconds / 1000, (milliseconds % 1000) * 1000};
+    const int ready = select(0, &reads, nullptr, nullptr, &timeout);
+    require(ready >= 0, "UDP quarantine receiver check failed");
+    return ready > 0;
+}
 static DWORD pipeIo(HANDLE pipe, void *buffer, DWORD count, bool write) {
     Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     require(event.h != nullptr, "Cannot create browser IPC event");
@@ -169,7 +147,7 @@ std::string BrowserPilot::wait(DWORD milliseconds) {
         auto line = poll();
         if (line.empty()) {
             require(child.running(), "Browser exited before readiness");
-            Sleep(20);
+            Sleep(10);
             continue;
         }
         if (line.rfind("BROWSER_STAGE ", 0) == 0)
@@ -230,7 +208,8 @@ void BrowserPilot::launch(Firewall &firewall, bool selfTest) {
     send("BOOT " + std::to_string(port4) + " " + std::to_string(port6) + " " + (selfTest ? "test" : "live") + "\n");
     auto result = wait(30000);
     require(result == "UI_NETWORK_BLOCKED", "Browser direct-network quarantine self-test failed");
-    require(!readable(udp4.s, 500) && !readable(udp6.s, 500), "Browser UDP escaped quarantine");
+    // Un seul select() simultane sur IPv4/IPv6 (les datagrammes locaux arrivent en < 1 ms s'ils passent).
+    require(!anyReadable(udp4.s, udp6.s, 150), "Browser UDP escaped quarantine");
     std::cout << "BROWSER_UDP_RECEIVERS_EMPTY ipv4=true ipv6=true positive_controls=true" << std::endl;
     // A permit is exercised while listeners are still live, then the UI waits for actual VPN readiness.
     firewall.allowBrowserProxy(executable.wstring(), port4);
@@ -320,7 +299,7 @@ std::string BrowserPilot::profile() {
         auto line = poll();
         if (line.empty()) {
             require(child.running(), "Browser closed during profile selection");
-            Sleep(30);
+            Sleep(10);
             continue;
         }
         if (line == "UI_STOP") throw std::runtime_error("Cancelled in browser");
@@ -362,7 +341,7 @@ std::pair<std::string, std::string> BrowserPilot::credentials() {
         auto line = poll();
         if (line.empty()) {
             require(child.running(), "Browser closed during authentication");
-            Sleep(50);
+            Sleep(15);
             continue;
         }
         if (line == "UI_STOP")

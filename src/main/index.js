@@ -206,7 +206,7 @@ async function control(line) {
     const localSession = session.fromPartition(`form-${Date.now()}`, { cache: false });
     formSession = localSession;
     localSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file:') }));
-    form = new BrowserWindow({ title: 'MyNEIGE · Version Alpha', icon: APP_ICON, width: 520, height: 720, minWidth: 420, minHeight: 540, show: false,
+    form = new BrowserWindow({ title: 'MyNEIGE · Version Bêta', icon: APP_ICON, width: 520, height: 720, minWidth: 420, minHeight: 540, show: false,
       webPreferences: { session: localSession, preload: path.join(__dirname, '../preload/form.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
     send('BROWSER_STAGE FORM_CREATED');
     const formMenuTemplate = [];

@@ -4,7 +4,7 @@
 
 La vérification automatique et manuelle des mises à jour est activée (`UPDATE_CHECK_ENABLED = true`) et repose sur le dépôt GitHub du projet (`Mr-Electro84/MyNEIGE`).
 
-La version installée et sa révision sont lues dans `package.json`. La révision est un entier positif strictement croissant à chaque publication : **4 pour 1.1.1-alpha.1** (précédemment 3 pour 1.1.0-alpha.1, 2 pour 1.0.2-alpha.1 et 1 pour 1.0.1-alpha.1). Incrémenter `revision` en même temps que `version` pour chaque nouvelle livraison. La construction recopie ces deux champs dans le paquet ; ne pas utiliser `app.getVersion()`, qui désigne Electron dans ce lancement supervisé.
+La version installée et sa révision sont lues dans `package.json`. La révision est un entier positif strictement croissant à chaque publication : **5 pour 2.0.1-beta.1** (précédemment 4 pour 1.1.1-alpha.1, 3 pour 1.1.0-alpha.1, 2 pour 1.0.2-alpha.1 et 1 pour 1.0.1-alpha.1). Incrémenter `revision` en même temps que `version` pour chaque nouvelle livraison. La construction recopie ces deux champs dans le paquet ; ne pas utiliser `app.getVersion()`, qui désigne Electron dans ce lancement supervisé.
 
 Une fois les relais de la session prêts, l’application consulte une seule fois le manifeste statique `https://raw.githubusercontent.com/Mr-Electro84/MyNEIGE/main/update.json`. Cette étape intervient après la connexion VPN, mais **l’appel HTTPS et sa résolution DNS passent hors VPN**, par le relais public confiné sur le réseau habituel. Le formulaire reste local et sans accès réseau ; une session Chromium dédiée ne partage aucun cookie universitaire. Les seuls hôtes ajoutés au relais public pour les mises à jour sont :
 

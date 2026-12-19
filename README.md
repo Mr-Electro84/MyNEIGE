@@ -4,7 +4,7 @@ MyNEIGE rassemble les services de l’Université d’Avignon dans une applicati
 
 L’application démarre le VPN universitaire et facilite la connexion aux services depuis une même fenêtre. Vos autres applications continuent d’utiliser leur connexion Internet habituelle.
 
-**Version actuelle : 1.1.1-alpha.1 · Révision 4 · Windows 10 22H2 / Windows 11 x64, Windows 11 ARM64 via émulation x64 (expérimental) · Licence Apache 2.0**
+**Version actuelle : 2.0.1-beta.1 · Révision 5 · Windows 10 22H2 / Windows 11 x64, Windows 11 ARM64 via émulation x64 (expérimental) · Licence Apache 2.0**
 
 ## Ce que propose MyNEIGE
 
@@ -42,10 +42,10 @@ Le [guide du profil personnel](docs/VPN_PROFILE.md) décrit l’import, la conse
 
 Consultez le [guide d’utilisation de l’Alpha](docs/ALPHA_TESTER.md) pour l’installation, les diagnostics, les mises à jour et la désinstallation.
 
-### Limites de cette Alpha
+### Limites de cette Bêta
 
 - Les sessions durent **deux heures**, renouvelables depuis l’avertissement affiché cinq minutes avant la fin. Sans prolongation, les pages et le VPN sont fermés ; un écran local explique la fin de session. Fermer le formulaire MyNEIGE termine aussi la session.
-- Les paquets actuels sont **non signés** et peuvent déclencher une alerte de provenance Windows. Les mises à jour sont manuelles.
+- Les paquets actuels sont **non signés** et peuvent déclencher une alerte de provenance Windows. Les mises à jour vérifiées via GitHub Releases sont proposées dans l’application, avec confirmation explicite avant installation.
 - La compatibilité avec la veille, les changements de réseau et les autres VPN reste à qualifier. La validation sur un PC ou une VM Windows propre reste à compléter avant une diffusion élargie.
 - Aucune version macOS, Linux ou native Windows ARM64 n’est proposée. L'exécution x64 sur Windows ARM64 est préparée dans le code, mais reste à qualifier sur un poste ARM64 ; les anciens paquets n'intègrent pas cette adaptation.
 

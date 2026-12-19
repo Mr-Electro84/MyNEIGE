@@ -7,8 +7,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $metadata = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 if (($metadata.revision -isnot [int] -and $metadata.revision -isnot [long]) -or
     $metadata.revision -lt 1 -or $metadata.revision -gt 9007199254740991) { throw 'Revision de mise a jour entiere positive attendue.' }
-if ($metadata.version -notmatch '^(\d+)\.(\d+)\.(\d+)-alpha\.(\d+)$') { throw 'Version Alpha SemVer attendue.' }
-$windowsVersion = @($Matches[1],$Matches[2],$Matches[3],$Matches[4]) -join '.'
+if ($metadata.version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)\.(\d+))?$') { throw 'Version SemVer attendue.' }
+$windowsVersion = @($Matches[1],$Matches[2],$Matches[3],$(if ($Matches[4]) { $Matches[4] } else { '0' })) -join '.'
 $name = 'MyNEIGE-' + $metadata.version + '-win-x64'
 $dist = [IO.Path]::GetFullPath((Join-Path $root 'dist'))
 $payload = [IO.Path]::GetFullPath((Join-Path $dist $name))

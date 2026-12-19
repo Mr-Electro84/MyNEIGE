@@ -4,8 +4,9 @@ param([Parameter(Mandatory)][string]$Destination, [Parameter(Mandatory)][string]
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $metadata = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
-if ($metadata.version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?$') { throw 'Version Windows non prise en charge.' }
+if ($metadata.version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)\.(\d+))?$') { throw 'Version Windows non prise en charge.' }
 $numeric = @($Matches[1], $Matches[2], $Matches[3], $(if ($Matches[4]) { $Matches[4] } else { '0' })) -join ','
+$fileFlags = if ($Matches[4]) { 'VS_FF_PRERELEASE' } else { '0' }
 $icon = (Join-Path $root 'assets\myneige.ico').Replace('\','\\')
 $text = @"
 #pragma code_page(65001)
@@ -15,7 +16,7 @@ $text = @"
  FILEVERSION $numeric
  PRODUCTVERSION $numeric
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
- FILEFLAGS VS_FF_PRERELEASE
+ FILEFLAGS $fileFlags
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN

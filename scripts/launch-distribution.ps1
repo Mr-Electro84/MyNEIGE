@@ -8,7 +8,7 @@ $logDirectory = Join-Path $data 'logs'
 $diagnostic = ''
 function Show-MyneigeMessage([string]$Message, [string]$Icon = 'Warning') {
     Add-Type -AssemblyName System.Windows.Forms
-    [Windows.Forms.MessageBox]::Show($Message, 'MyNEIGE Alpha', 'OK', $Icon) | Out-Null
+    [Windows.Forms.MessageBox]::Show($Message, 'MyNEIGE Bêta', 'OK', $Icon) | Out-Null
 }
 try {
     . (Join-Path $PSScriptRoot 'distribution-common.ps1')

@@ -15,23 +15,23 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 ShowInstDetails show
 ShowUninstDetails show
-BrandingText "Matra DevProd - MyNEIGE Alpha"
+BrandingText "Matra DevProd - MyNEIGE Bêta"
 Icon "${PAYLOAD}\assets\myneige.ico"
 UninstallIcon "${PAYLOAD}\assets\myneige.ico"
 VIProductVersion "${WIN_VERSION}"
 VIAddVersionKey /LANG=1036 "ProductName" "MyNEIGE"
 VIAddVersionKey /LANG=1036 "CompanyName" "Matra DevProd"
-VIAddVersionKey /LANG=1036 "FileDescription" "Installation de MyNEIGE Alpha"
+VIAddVersionKey /LANG=1036 "FileDescription" "Installation de MyNEIGE Bêta"
 VIAddVersionKey /LANG=1036 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1036 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1036 "LegalCopyright" "Matra DevProd - Apache-2.0"
 
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "MyNEIGE Alpha pour Windows 10 22H2 / Windows 11 x64 et Windows 11 ARM64 (émulation x64).$\r$\n$\r$\nLe programme inclut Electron, sans profil VPN. Importez votre propre profil universitaire au premier lancement. OpenVPN Community/TAP adapté à votre système sera vérifié et pourra être installé séparément avec votre accord.$\r$\n$\r$\nFermez MyNEIGE avant une installation, mise à jour ou désinstallation."
+!define MUI_WELCOMEPAGE_TEXT "MyNEIGE Bêta pour Windows 10 22H2 / Windows 11 x64 et Windows 11 ARM64 (émulation x64).$\r$\n$\r$\nLe programme inclut Electron, sans profil VPN. Importez votre propre profil universitaire au premier lancement. OpenVPN Community/TAP adapté à votre système sera vérifié et pourra être installé séparément avec votre accord.$\r$\n$\r$\nFermez MyNEIGE avant une installation, mise à jour ou désinstallation."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${PAYLOAD}\LICENSE"
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "MyNEIGE est installé.$\r$\n$\r$\nLancez-le depuis le menu Démarrer, sans l'exécuter en tant qu'administrateur. Le contrôleur demandera l'élévation nécessaire.$\r$\n$\r$\nVersion Alpha : mises à jour manuelles."
+!define MUI_FINISHPAGE_TEXT "MyNEIGE est installé.$\r$\n$\r$\nLancez-le depuis le menu Démarrer, sans l'exécuter en tant qu'administrateur. Le contrôleur demandera l'élévation nécessaire.$\r$\n$\r$\nVersion Bêta : vérification des mises à jour intégrée depuis GitHub Releases."
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "MyNEIGE sera désinstallé. Les données locales et identifiants mémorisés seront conservés.$\r$\n$\r$\nPour les effacer, annulez puis utilisez « MyNEIGE - Effacer les données locales » dans le menu Démarrer avant de désinstaller.$\r$\n$\r$\nOpenVPN et les autres VPN seront conservés."
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -71,7 +71,7 @@ Function .onInit
   ${If} ${IsNativeAMD64}
     ${IfNot} ${AtLeastWin10}
     ${OrIfNot} ${AtLeastBuild} 19045
-      MessageBox MB_OK|MB_ICONSTOP "Cette Alpha nécessite Windows 10 22H2 (build 19045) ou Windows 11." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "Cette version Bêta nécessite Windows 10 22H2 (build 19045) ou Windows 11." /SD IDOK
       SetErrorLevel 2
       Quit
     ${EndIf}
@@ -82,7 +82,7 @@ Function .onInit
       Quit
     ${EndIf}
   ${Else}
-    MessageBox MB_OK|MB_ICONSTOP "Cette Alpha nécessite Windows 10 22H2 / Windows 11 x64, ou Windows 11 ARM64 (émulation x64)." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Cette version Bêta nécessite Windows 10 22H2 / Windows 11 x64, ou Windows 11 ARM64 (émulation x64)." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}
@@ -186,7 +186,7 @@ Section "MyNEIGE" SEC_MAIN
   CreateShortcut "$SMPROGRAMS\MyNEIGE\MyNEIGE.lnk" "$INSTDIR\MyNEIGE.exe" "" "$INSTDIR\MyNEIGE.exe" 0
   CreateShortcut "$SMPROGRAMS\MyNEIGE\MyNEIGE - Effacer les données locales.lnk" "$INSTDIR\MyNEIGE.exe" "--reset-user-data" "$INSTDIR\MyNEIGE.exe" 0
   CreateShortcut "$SMPROGRAMS\MyNEIGE\Désinstaller MyNEIGE.lnk" "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MyNEIGE" "DisplayName" "MyNEIGE Alpha"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MyNEIGE" "DisplayName" "MyNEIGE Bêta"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MyNEIGE" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MyNEIGE" "Publisher" "Matra DevProd"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MyNEIGE" "InstallLocation" "$INSTDIR"

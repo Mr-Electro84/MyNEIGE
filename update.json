@@ -1,10 +1,13 @@
 {
-  "schema": 1,
-  "version": "1.1.1-alpha.1",
-  "revision": 4,
-  "releaseUrl": "https://github.com/Mr-Electro84/MyNEIGE/releases/tag/v1.1.1-alpha.1",
-  "installer": null,
-  "portable": {
-    "url": "https://github.com/Mr-Electro84/MyNEIGE/releases/download/v1.1.1-alpha.1/MyNEIGE-1.1.1-alpha.1-win-x64-portable.zip"
-  }
+    "schema":  1,
+    "version":  "2.0.1-beta.1",
+    "revision":  5,
+    "releaseUrl":  "https://github.com/Mr-Electro84/MyNEIGE/releases/tag/v2.0.1-beta.1",
+    "installer":  {
+                      "url":  "https://github.com/Mr-Electro84/MyNEIGE/releases/download/v2.0.1-beta.1/MyNEIGE-2.0.1-beta.1-win-x64-setup.exe",
+                      "sha256":  "8858ea3c72204ce9a26dac1584bcea90e11db6db082bedb3c1c22273a82acc05"
+                  },
+    "portable":  {
+                     "url":  "https://github.com/Mr-Electro84/MyNEIGE/releases/download/v2.0.1-beta.1/MyNEIGE-2.0.1-beta.1-win-x64-portable.zip"
+                 }
 }

@@ -1,6 +1,6 @@
-# MyNEIGE 1.1.1-alpha.1 — Alpha Windows
+# MyNEIGE 2.0.1-beta.1 — Bêta Windows
 
-Développeur : **Matra DevProd**. Révision de livraison : **4**. Licence du programme : Apache 2.0, texte intégral dans `LICENSE`. Les notices Electron et Chromium sont indiquées dans `THIRD-PARTY-NOTICES.txt`.
+Développeur : **Matra DevProd**. Révision de livraison : **5**. Licence du programme : Apache 2.0, texte intégral dans `LICENSE`. Les notices Electron et Chromium sont indiquées dans `THIRD-PARTY-NOTICES.txt`.
 
 ## Démarrer
 
@@ -15,7 +15,7 @@ Dans le formulaire local, importer son propre fichier OpenVPN obtenu personnelle
 
 Le menu **Aide → À propos…** affiche la version. Fermer le formulaire met fin à la session. Les sources actuelles prévoient une session de **deux heures** : cinq minutes avant la fin, un avertissement local propose **Prolonger de deux heures** ou **Terminer la session**. La prolongation ouvre un nouveau délai de deux heures à compter du clic accepté, sans recharger les pages ni reconnecter le VPN. Fermer l’avertissement ne prolonge rien. Sans prolongation, le VPN, toutes les pages et les téléchargements s’arrêtent ; un écran local explique l’expiration et invite à relancer MyNEIGE. Enregistrer son travail avant l’échéance : les saisies non enregistrées peuvent être perdues. Les anciens paquets peuvent encore appliquer la limite de 30 minutes ; ces changements nécessitent un paquet reconstruit.
 
-L’application est une Alpha : la compatibilité avec la veille, les changements de réseau et les VPN tiers reste à qualifier. Les versions ne se mettent pas à jour automatiquement.
+L’application est une Bêta : la compatibilité avec la veille, les changements de réseau et les VPN tiers reste à qualifier. Les mises à jour sont vérifiées depuis GitHub Releases et ne s’installent qu’après votre confirmation.
 
 ## Vérifications et diagnostics
 
@@ -32,7 +32,7 @@ Diagnostics : `%LOCALAPPDATA%\MyNEIGE\logs` ; journaux protégés de session : `
 
 ## Remplacer ou désinstaller
 
-La vérification des mises à jour dans l’application est à venir. **Aide → Vérifier les mises à jour** affiche cette annonce et un bouton **Voir le site web**, qui ouvre le site MyNEIGE dans votre navigateur par défaut. Cette action fonctionne aussi avant la connexion universitaire. Aucun appel automatique à l’API de version n’est effectué actuellement. Voir les [détails des mises à jour](UPDATES.md).
+Une fois la session ouverte, MyNEIGE vérifie les mises à jour publiées sur GitHub Releases (et sur demande via **Aide → Vérifier les mises à jour**). Sur une installation NSIS, l’installateur est téléchargé dans l’application, vérifié par empreinte **SHA-256**, puis proposé avec **Fermer et installer**. En mode ZIP portable, le bouton ouvre la page GitHub Releases dans votre navigateur par défaut. Voir les [détails des mises à jour](UPDATES.md).
 
 Fermer MyNEIGE avant toute mise à jour. Lancer le nouvel installateur : il désinstalle d’abord l’ancienne version avec son propre inventaire de fichiers, puis installe la nouvelle, en conservant les données locales et les identifiants enregistrés. Pour le ZIP, remplacer le dossier complet. L’installateur refuse d’intervenir pendant une session. Ne pas réutiliser les anciens paquets contenant la configuration retirée.
 
@@ -46,6 +46,6 @@ Une confirmation précède la suppression du profil VPN personnel, des identifia
 
 La désinstallation conserve les données utilisateur par défaut et ne supprime pas OpenVPN ni les autres VPN. Pour le ZIP, effacer le dossier extrait après avoir fermé l’application ; si une session a subi un crash, lancer le contrôleur `bin\myneige-controller.exe cleanup` avec élévation avant de retirer les fichiers afin de récupérer les protections résiduelles appartenant à MyNEIGE.
 
-## Provenance de cette Alpha
+## Provenance de cette Bêta
 
 Cette construction est **non signée** : Windows peut afficher des alertes de provenance. Comparer l’empreinte SHA-256 au fichier fourni par le développeur, reçu par un canal de confiance. Le manifeste de fichiers détecte les corruptions ; il ne remplace pas une signature de l’éditeur.

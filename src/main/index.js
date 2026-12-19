@@ -76,16 +76,21 @@ const { NativeVault } = require('./native-vault');
 const { createVpnProfile, registerProfileIPC } = require('./vpn-profile');
 const { APP_ICON } = require('./app-icon');
 const { helpMenu } = require('./about');
+const { navigationFor } = require('./navigation');
+const { createSnowController, registerSnowFormIPC, registerSnowProtectedIPC } = require('./snow');
 const { networkErrors, networkError, requestMetadata } = require('./network-diagnostics');
 const { createSessionLifecycle } = require('./session-lifecycle');
 const metadata = require('../../package.json');
 
 Menu.setApplicationMenu(null);
-let form, webSession, remote, proxyPort, proxySecret, authPending = false, stopping = false, testMode = false;
+let form, webSession, remote, proxyPort, proxySecret, authPending = false, stopping = false, testMode = false, installMode = 'dev';
 const formPath = path.join(__dirname, '../renderer/index.html');
 const formURL = pathToFileURL(formPath).href;
 let vpnReady = false, downloads, downloadsWindow, sessionLifecycle, updates, updateToast, formSession;
-let sshTerminal;
+let sshTerminal, snow;
+function refreshProtectedMenus() {
+  for (const win of BrowserWindow.getAllWindows()) navigationFor(win)?.refresh();
+}
 let vault, profile, vaultBusy = false, vaultEpoch = 0, rememberPending, rememberTimer;
 let vaultStatusInFlight, lastVaultStatus, lastVaultStatusAt = 0;
 function invalidateVaultStatus() { lastVaultStatus = undefined; lastVaultStatusAt = 0; }
@@ -160,11 +165,12 @@ lines.on('line', line => { sequence = sequence.then(() => control(line)).catch(e
 lines.on('close', () => { send('BROWSER_STAGE CONTROL_EOF'); state('BLOCKED'); shutdown(); });
 async function control(line) {
   const parts = line.split(' ');
-  if (parts[0] === 'BOOT' && parts.length === 4 && !form) {
+  if (parts[0] === 'BOOT' && (parts.length === 4 || parts.length === 5) && !form) {
     send('BROWSER_STAGE BOOT');
     const v4 = Number(parts[1]), v6 = Number(parts[2]);
     if (![v4, v6].every(port => Number.isInteger(port) && port > 0 && port <= 65535)) throw new Error('ports');
     testMode = parts[3] === 'test';
+    installMode = ['installed', 'portable', 'dev'].includes(parts[4]) ? parts[4] : 'dev';
     vault = new NativeVault(path.resolve(__dirname, '../../../myneige-vault.exe'));
     profile = createVpnProfile({ helper: vault, send, unavailable: () => stopping,
       invalidate: () => { ++vaultEpoch; clearRemember(); casPrefill.clear(); vault.cancelActive(); sshTerminal?.invalidate(); },
@@ -188,13 +194,29 @@ async function control(line) {
     const initialVaultPromise = vaultStatus();
     await readyPromise;
     send('BROWSER_STAGE APP_READY');
+    if (!testMode) {
+      const { clearPendingInstall } = require('./updates');
+      void clearPendingInstall(path.resolve(app.getPath('userData'), '../../updates'));
+    }
+    snow = createSnowController({
+      preferenceFile: testMode ? undefined : path.resolve(app.getPath('userData'), '../../snow-preferences.json')
+    });
+    registerSnowFormIPC(ipcMain, { trusted, snow });
+    registerSnowProtectedIPC(ipcMain, snow);
     const localSession = session.fromPartition(`form-${Date.now()}`, { cache: false });
     formSession = localSession;
     localSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file:') }));
     form = new BrowserWindow({ title: 'MyNEIGE · Version Alpha', icon: APP_ICON, width: 520, height: 720, minWidth: 420, minHeight: 540, show: false,
       webPreferences: { session: localSession, preload: path.join(__dirname, '../preload/form.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
     send('BROWSER_STAGE FORM_CREATED');
-    form.setMenu(Menu.buildFromTemplate([helpMenu(form, undefined, { checkUpdates: manualUpdateCheck })]));
+    const formMenuTemplate = [];
+    const formViewMenu = snow.viewMenu();
+    if (formViewMenu) formMenuTemplate.push(formViewMenu);
+    formMenuTemplate.push(helpMenu(form, undefined, { checkUpdates: manualUpdateCheck }));
+    const formMenu = Menu.buildFromTemplate(formMenuTemplate);
+    snow.bindMenu(form, formMenu);
+    snow.attachForm(form);
+    form.setMenu(formMenu);
     form.setMenuBarVisibility(true);
     form.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     form.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
@@ -304,6 +326,7 @@ async function control(line) {
   } else if (parts[0] === 'STATE' && parts.length === 2 && ['BLOCKED', 'ERROR', 'CONNECTING', 'NETWORK_PAUSED', 'READY'].includes(parts[1])) {
     if (parts[1] === 'BLOCKED' || parts[1] === 'ERROR') {
       vpnReady = false; stopSsh(); stopUpdates(); casPrefill.clear(); clearRemember(); downloads?.stop();
+      refreshProtectedMenus();
     }
     state(parts[1]);
     if (parts[1] === 'BLOCKED' && remote && !remote.isDestroyed()) remote.destroy();
@@ -311,6 +334,7 @@ async function control(line) {
              ['AUTH_FAILED', 'NETWORK_UNREACHABLE', 'TLS_ERROR', 'TIMEOUT', 'TUNNEL_FAILED'].includes(parts[1]) && form) {
     vpnReady = false; proxySecret = undefined; authPending = true;
     casPrefill.clear(); clearRemember();
+    refreshProtectedMenus();
     void vaultStatus();
     state(`CONNECT_FAILED:${parts[1]}`);
     if (!testMode && !form.isDestroyed()) { if (form.isMinimized()) form.restore(); form.show(); form.focus(); }
@@ -323,6 +347,7 @@ async function control(line) {
     stopUpdates();
     downloads?.suspend();
     sshTerminal?.suspend();
+    refreshProtectedMenus();
     if (webSession) void webSession.closeAllConnections().catch(() => {});
     void vaultStatus();
     state(`VPN_SUSPENDED:${parts[1]}`);
@@ -358,6 +383,7 @@ async function control(line) {
         attachMainFrameFailureDiagnostic(remote);
         await loadInitialPageSafe(remote);
       }
+      refreshProtectedMenus();
       state('RECONNECTED');
     } else {
       await openProtectedSession();
@@ -469,7 +495,7 @@ function protectedWindow(browserSession = webSession, prefiller = casPrefill) {
   const { createProtectedWindow } = require('./protected-window');
   return createProtectedWindow({ BrowserWindow, session: browserSession, prefiller, owners: prefillOwners, show: !testMode,
     downloads: browserSession === webSession ? downloads : undefined, ready: () => (testMode || vpnReady) && !stopping,
-    mailReport: metadata => send(`UI_MAIL_SSO ${metadata}`), checkUpdates: manualUpdateCheck,
+    mailReport: metadata => send(`UI_MAIL_SSO ${metadata}`), checkUpdates: manualUpdateCheck, snow,
     onRenderGone: reason => send(`BROWSER_DIAGNOSTIC kind=RENDER_GONE code=${/^[a-zA-Z0-9_-]{1,32}$/.test(reason) ? reason : 'OTHER'}`),
     openSsh: !testMode && browserSession === webSession ? openPedagoTerminal : undefined });
 }
@@ -509,11 +535,17 @@ function startUpdates(automatic = true) {
   const transport = createUpdateTransport({ net: electronNet,
     session: session.fromPartition(`updates-${Date.now()}`, { cache: false }),
     port: proxyPort, secret: proxySecret, ready: () => vpnReady && !stopping });
-  updates = createUpdateService({ installed: metadata, transport,
+  const appDataDir = path.resolve(app.getPath('userData'), '../..');
+  const toast = ensureUpdateToast();
+  updates = createUpdateService({ installed: metadata, installMode, transport,
     // Le superviseur place userData dans MyNEIGE/browser-data/<session>.
-    preferenceFile: path.resolve(app.getPath('userData'), '../../update-preferences.json'),
-    openExternal: url => shell.openExternal(url), notify: candidate => updateToast.notify(candidate) });
-  ensureUpdateToast();
+    preferenceFile: path.join(appDataDir, 'update-preferences.json'),
+    updatesDir: path.join(appDataDir, 'updates'),
+    openExternal: url => shell.openExternal(url),
+    revealFile: filePath => shell.showItemInFolder(filePath),
+    requestInstallAndExit: () => { send('UI_STOP'); shutdown(); },
+    notify: value => toast.update(value),
+    onProgress: value => toast.update(value) });
   if (automatic) void updates.check();
 }
 function stopUpdates() { updates?.stop(); updates = undefined; updateToast?.dispose(); updateToast = undefined; }

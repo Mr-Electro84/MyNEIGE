@@ -16,8 +16,12 @@ bool publicServiceHost(const std::string &host) {
     if (!validHost(host))
         return false;
     // Le relais voit seulement CONNECT : Electron impose en complément les
-    // contextes des lecteurs externes et les deux URL de l'API MyNEIGE.
-    if (host == "partage.univ-avignon.fr" || host == "my-neige.42web.io")
+    // contextes des lecteurs externes et les URLs exactes de mise à jour GitHub.
+    if (host == "partage.univ-avignon.fr" ||
+        host == "raw.githubusercontent.com" ||
+        host == "github.com" ||
+        host == "release-assets.githubusercontent.com" ||
+        host == "objects.githubusercontent.com")
         return true;
     for (const auto &domain : {"renater.fr", "youtube.com", "youtube-nocookie.com",
                                "googlevideo.com", "ytimg.com", "h5p.com", "h5p.org", "h5p.io"})

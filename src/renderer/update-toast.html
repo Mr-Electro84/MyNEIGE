@@ -14,17 +14,33 @@
       <span class="label toast-brand">MyNEIGE</span>
       <button id="update-close" class="toast-close" type="button" aria-label="Fermer">×</button>
     </header>
-    <h1 id="update-title">Fonctionnalité à venir</h1>
-    <p id="update-version" class="toast-message" role="status" aria-live="polite">La vérification automatique arrive bientôt. Téléchargez la dernière version depuis le site de MyNEIGE.</p>
+    <h1 id="update-title">Mises à jour</h1>
+    <p id="update-version" class="toast-message" role="status" aria-live="polite">Vérification en cours…</p>
     <div id="update-actions" class="update-actions" hidden>
       <button id="update-download" type="button">Télécharger</button>
       <div class="toast-links">
         <button id="update-later" class="link-button" type="button">Plus tard</button>
         <span class="dot-sep" aria-hidden="true">·</span>
         <button id="update-never" class="link-button" type="button">Ne plus rappeler</button>
+        <span id="update-releases-sep" class="dot-sep" aria-hidden="true" hidden>·</span>
+        <button id="update-open-releases" class="link-button" type="button" hidden>Ouvrir GitHub</button>
       </div>
     </div>
-    <button id="update-website" class="toast-primary" type="button">Ouvrir le site web</button>
+    <div id="update-progress-box" class="update-actions" hidden>
+      <div id="update-progress-track" class="toast-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="update-progress-bar" class="toast-progress-bar"></div>
+      </div>
+      <button id="update-cancel-download" class="toast-secondary" type="button">Annuler</button>
+    </div>
+    <div id="update-ready-actions" class="update-actions" hidden>
+      <button id="update-install-now" type="button">Fermer et installer</button>
+      <div class="toast-links">
+        <button id="update-open-folder" class="link-button" type="button">Ouvrir le dossier</button>
+        <span class="dot-sep" aria-hidden="true">·</span>
+        <button id="update-ready-later" class="link-button" type="button">Plus tard</button>
+      </div>
+    </div>
+    <button id="update-website" class="toast-primary" type="button" hidden>Ouvrir GitHub Releases</button>
     <p id="update-error" class="toast-error" role="status" aria-live="polite"></p>
   </section>
 </body>

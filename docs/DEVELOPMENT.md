@@ -4,7 +4,7 @@ Ce guide complète le [README](../README.md), qui décrit l’état actuel du pr
 
 ## Préparer le poste de développement
 
-La cible binaire reste Windows 11 x64, avec exécution sous émulation x64 sur Windows ARM64 préparée mais restant à qualifier. Le poste de compilation de référence reste x64. Installer Node.js/npm et Visual Studio 2022 ou les Build Tools avec les outils C++ x64/x86 et le SDK Windows 10/11. Le script de compilation détecte Visual Studio avec `vswhere`, initialise son environnement x64 et compile le contrôleur en C++20. Aucune dépendance C++ externe ni restauration NuGet n’est nécessaire. Avec Node.js ARM64, définir `$env:ELECTRON_INSTALL_ARCH = 'x64'` avant `npm ci` ; voir le [guide ARM64](WINDOWS_ARM64.md).
+La cible binaire est Windows 10 22H2 (build 19045) / Windows 11 x64, avec exécution sous émulation x64 sur Windows 11 ARM64 préparée ; les recettes réelles sur Windows 10 22H2 x64 et Windows 11 ARM64 restent à effectuer. Le poste de compilation de référence reste x64. Installer Node.js/npm et Visual Studio 2022 ou les Build Tools avec les outils C++ x64/x86 et le SDK Windows 10/11. Le script de compilation détecte Visual Studio avec `vswhere`, initialise son environnement x64 et compile le contrôleur en C++20. Aucune dépendance C++ externe ni restauration NuGet n’est nécessaire. Avec Node.js ARM64, définir `$env:ELECTRON_INSTALL_ARCH = 'x64'` avant `npm ci` ; voir le [guide ARM64](WINDOWS_ARM64.md).
 
 Depuis la racine du dépôt :
 

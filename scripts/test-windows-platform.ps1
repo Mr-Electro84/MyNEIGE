@@ -16,11 +16,11 @@ Assert-Platform ((ConvertTo-MyneigeArchitectureName 0xAA64) -ceq 'Arm64') 'Un ho
 Assert-Platform ((ConvertTo-MyneigeArchitectureName 0x8664) -ceq 'X64') 'Regression de la detection AMD64.'
 Assert-PlatformReject { ConvertTo-MyneigeArchitectureName 0x014c } 'Windows x86 doit etre refuse.'
 Assert-PlatformReject { ConvertTo-MyneigeArchitectureName 0 } 'Une architecture inconnue doit etre refusee.'
-foreach ($architecture in @('X64','Arm64')) {
-    Assert-MyneigeHost -Architecture $architecture -WindowsBuild 22000
-    $checks++
-    Assert-PlatformReject { Assert-MyneigeHost -Architecture $architecture -WindowsBuild 19045 } 'Windows 10 doit etre refuse.'
-}
+Assert-MyneigeHost -Architecture 'X64' -WindowsBuild 19045; $checks++
+Assert-MyneigeHost -Architecture 'X64' -WindowsBuild 22000; $checks++
+Assert-PlatformReject { Assert-MyneigeHost -Architecture 'X64' -WindowsBuild 19044 } 'Windows 10 anterieur a 22H2 doit etre refuse.'
+Assert-MyneigeHost -Architecture 'Arm64' -WindowsBuild 22000; $checks++
+Assert-PlatformReject { Assert-MyneigeHost -Architecture 'Arm64' -WindowsBuild 19045 } 'Windows 10 ARM64 doit etre refuse (pas d''emulation x64).'
 Assert-PlatformReject { Assert-MyneigeHost -Architecture 'X86' -WindowsBuild 26200 } 'Windows x86 doit etre refuse au lancement.'
 $x64 = Get-OpenVpnPackageReference 'X64'; $arm64 = Get-OpenVpnPackageReference 'Arm64'
 Assert-Platform ($x64.FileName -eq 'OpenVPN-2.7.8-I001-amd64.msi' -and $arm64.FileName -eq 'OpenVPN-2.7.8-I001-arm64.msi') 'Mauvaise selection du MSI natif.'

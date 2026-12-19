@@ -80,3 +80,247 @@ const { ipcRenderer } = require('electron');
   if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', fill, { once: true });
   else void fill();
 })();
+
+(() => {
+  // Animation de neige saisonnière (décembre) limitée aux pages HTML d'APPIGS (NEIGE).
+  // Isolée dans le monde preload : aucune API n'est exposée au site.
+  if (!process.isMainFrame || window.top !== window) return;
+  const APPIGS_HOSTS = new Set(['www.appigs.univ-avignon.fr', 'appigs.univ-avignon.fr']);
+  function isAppigsLocation() {
+    try {
+      const url = new URL(location.href);
+      return url.protocol === 'https:' && APPIGS_HOSTS.has(url.hostname) &&
+        !url.username && !url.password && (!url.port || url.port === '443');
+    } catch { return false; }
+  }
+  function isHtmlDocument() {
+    return /^text\/html\b/i.test(document.contentType || '') && Boolean(document.documentElement);
+  }
+  if (!isAppigsLocation()) return;
+
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let desired = false;
+  let canvas = null;
+  let ctx = null;
+  let sprites = null;
+  let running = false;
+  let rafId = 0;
+  let lastTime = 0;
+  let width = 0;
+  let height = 0;
+  let flakes = [];
+
+  function makeSprites() {
+    const create = (size, draw) => {
+      const sprite = document.createElement('canvas');
+      sprite.width = size;
+      sprite.height = size;
+      draw(sprite.getContext('2d'), size / 2);
+      return sprite;
+    };
+    const softFlake = create(24, (c, r) => {
+      const g = c.createRadialGradient(r, r, 1, r, r, r - 1);
+      g.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+      g.addColorStop(0.52, 'rgba(182, 202, 248, 0.85)');
+      g.addColorStop(1, 'rgba(93, 109, 187, 0)');
+      c.fillStyle = g;
+      c.beginPath();
+      c.arc(r, r, r - 1, 0, Math.PI * 2);
+      c.fill();
+    });
+    const dotFlake = create(16, (c, r) => {
+      c.fillStyle = 'rgba(116, 140, 212, 0.72)';
+      c.beginPath();
+      c.arc(r, r, r - 2.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      c.beginPath();
+      c.arc(r - 0.8, r - 0.8, (r - 2.5) * 0.55, 0, Math.PI * 2);
+      c.fill();
+    });
+    const crystal = create(28, (c, r) => {
+      c.translate(r, r);
+      c.strokeStyle = 'rgba(104, 129, 206, 0.85)';
+      c.lineCap = 'round';
+      c.lineWidth = 1.4;
+      for (let i = 0; i < 6; ++i) {
+        c.beginPath();
+        c.moveTo(0, 0);
+        c.lineTo(0, -(r - 3));
+        c.moveTo(0, -(r - 7.5));
+        c.lineTo(-3, -(r - 5));
+        c.moveTo(0, -(r - 7.5));
+        c.lineTo(3, -(r - 5));
+        c.stroke();
+        c.rotate(Math.PI / 3);
+      }
+      c.fillStyle = 'rgba(255, 255, 255, 0.95)';
+      c.beginPath();
+      c.arc(0, 0, 2, 0, Math.PI * 2);
+      c.fill();
+    });
+    return [softFlake, dotFlake, crystal];
+  }
+
+  function spawnFlake(randomY) {
+    const kind = Math.random() < 0.24 ? 2 : (Math.random() < 0.55 ? 0 : 1);
+    const size = kind === 2 ? 9 + Math.random() * 6 : (kind === 0 ? 6 + Math.random() * 6 : 4 + Math.random() * 4);
+    const speedFactor = reducedMotion.matches ? 0.55 : 1;
+    return {
+      kind,
+      x: Math.random() * width,
+      y: randomY ? Math.random() * height : -size - Math.random() * 24,
+      size,
+      vy: (24 + Math.random() * 34) * speedFactor,
+      drift: (10 + Math.random() * 18) * speedFactor,
+      phase: Math.random() * Math.PI * 2,
+      freq: 0.7 + Math.random() * 0.9,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 0.9 * speedFactor,
+      alpha: 0.4 + Math.random() * 0.36
+    };
+  }
+
+  function resize() {
+    if (!canvas || !ctx) return;
+    width = Math.max(1, window.innerWidth);
+    height = Math.max(1, window.innerHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const target = Math.max(28, Math.min(72, Math.round(width / 18)));
+    while (flakes.length < target) flakes.push(spawnFlake(true));
+    if (flakes.length > target) flakes.length = target;
+  }
+
+  function frame(now) {
+    if (!running || !ctx || !sprites) return;
+    const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 0.016;
+    lastTime = now;
+    ctx.clearRect(0, 0, width, height);
+    for (let i = 0; i < flakes.length; ++i) {
+      const f = flakes[i];
+      f.phase += f.freq * dt;
+      f.y += f.vy * dt;
+      f.x += Math.sin(f.phase) * f.drift * dt;
+      f.angle += f.spin * dt;
+      if (f.y - f.size > height) {
+        flakes[i] = spawnFlake(false);
+        continue;
+      }
+      if (f.x < -f.size) f.x = width + f.size;
+      else if (f.x > width + f.size) f.x = -f.size;
+
+      ctx.globalAlpha = f.alpha;
+      const sprite = sprites[f.kind];
+      if (f.kind === 2) {
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.rotate(f.angle);
+        ctx.drawImage(sprite, -f.size / 2, -f.size / 2, f.size, f.size);
+        ctx.restore();
+      } else {
+        ctx.drawImage(sprite, f.x - f.size / 2, f.y - f.size / 2, f.size, f.size);
+      }
+    }
+    ctx.globalAlpha = 1;
+    rafId = window.requestAnimationFrame(frame);
+  }
+
+  function pauseLoop() {
+    running = false;
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    lastTime = 0;
+  }
+
+  function startLoop() {
+    if (running || !canvas || document.hidden) return;
+    running = true;
+    lastTime = 0;
+    rafId = window.requestAnimationFrame(frame);
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) pauseLoop();
+    else startLoop();
+  }
+
+  function onMotionChange() {
+    if (!canvas) return;
+    flakes = [];
+    resize();
+  }
+
+  function unmount() {
+    pauseLoop();
+    window.removeEventListener('resize', resize);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    reducedMotion.removeEventListener('change', onMotionChange);
+    if (canvas) {
+      canvas.remove();
+      canvas = null;
+      ctx = null;
+    }
+    flakes = [];
+  }
+
+  function mount() {
+    if (canvas || !isAppigsLocation() || !isHtmlDocument()) return;
+    const node = document.createElement('canvas');
+    node.id = 'myneige-snow-overlay';
+    node.setAttribute('data-myneige-snow', 'active');
+    node.setAttribute('aria-hidden', 'true');
+    // Repli de positionnement immédiat en complément de la feuille injectée côté Chromium.
+    try {
+      node.style.position = 'fixed';
+      node.style.top = '0';
+      node.style.left = '0';
+      node.style.width = '100%';
+      node.style.height = '100%';
+      node.style.pointerEvents = 'none';
+      node.style.zIndex = '2147483647';
+      node.style.display = 'block';
+    } catch { /* Ignoré si la CSP interdit les styles en ligne : insertCSS reste actif. */ }
+    const context = node.getContext('2d');
+    if (!context) return;
+    canvas = node;
+    ctx = context;
+    sprites ??= makeSprites();
+    document.documentElement.append(canvas);
+    flakes = [];
+    resize();
+    window.addEventListener('resize', resize);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    reducedMotion.addEventListener('change', onMotionChange);
+    startLoop();
+  }
+
+  function sync() {
+    if (desired && isAppigsLocation() && isHtmlDocument()) mount();
+    else unmount();
+  }
+
+  function setDesired(next) {
+    desired = Boolean(next);
+    if (document.readyState !== 'loading' || !desired) sync();
+  }
+
+  ipcRenderer.on('myneige:snow-state', (_event, value) => {
+    setDesired(Boolean(value?.active));
+  });
+
+  window.addEventListener('pagehide', unmount, { once: true });
+
+  function bootstrap() {
+    if (!isAppigsLocation() || !isHtmlDocument()) return;
+    if (desired) sync();
+    ipcRenderer.send('myneige:snow-page-ready');
+  }
+
+  if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+  else bootstrap();
+})();

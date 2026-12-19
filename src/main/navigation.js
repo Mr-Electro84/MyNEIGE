@@ -18,7 +18,15 @@ function historyTarget(contents, offset) {
   const entry = history.getEntryAtIndex(history.getActiveIndex() + offset);
   return Boolean(entry && allowedURL(entry.url));
 }
-function installNavigation({ window, Menu, ready, downloads, universityWindow = window, checkUpdates, openSsh }) {
+function canReload(contents) {
+  if (allowedURL(contents.getURL())) return true;
+  const history = contents.navigationHistory;
+  const index = history?.getActiveIndex?.();
+  if (!Number.isInteger(index) || index < 0) return false;
+  const entry = history.getEntryAtIndex(index);
+  return Boolean(entry && allowedURL(entry.url));
+}
+function installNavigation({ window, Menu, ready, downloads, universityWindow = window, checkUpdates, openSsh, snow }) {
   const contents = window.webContents;
   const canVisitUniversity = () => ready() && !universityWindow.isDestroyed() && !universityWindow.webContents.isDestroyed();
   const visitUniversity = url => {
@@ -33,12 +41,14 @@ function installNavigation({ window, Menu, ready, downloads, universityWindow = 
     mailSsoFor(contents)?.cancel();
     if (action === 'back' && historyTarget(contents, -1)) contents.navigationHistory.goBack();
     else if (action === 'forward' && historyTarget(contents, 1)) contents.navigationHistory.goForward();
+    else if (action === 'reload' && canReload(contents)) contents.reload();
     else if (action === 'home') void contents.loadURL(START_URL).catch(() => {});
   };
-  const menu = Menu.buildFromTemplate([
+  const template = [
     { label: 'Navigation', submenu: [
       { id: 'back', label: 'Précédent', accelerator: 'Alt+Left', enabled: false, click: () => run('back') },
       { id: 'forward', label: 'Suivant', accelerator: 'Alt+Right', enabled: false, click: () => run('forward') },
+      { id: 'reload', label: 'Rafraîchir', accelerator: 'F5', enabled: false, click: () => run('reload') },
       { type: 'separator' },
       { id: 'home', label: 'Accueil APPIGS', accelerator: 'Alt+Home', click: () => run('home') }
     ] },
@@ -52,13 +62,18 @@ function installNavigation({ window, Menu, ready, downloads, universityWindow = 
     { label: 'Fichiers', submenu: [
       { id: 'downloads', label: 'Téléchargements…', accelerator: 'Control+J', enabled: Boolean(downloads),
         click: () => { void downloads?.show(window).catch(() => {}); } }
-    ] },
-    helpMenu(window, undefined, { checkUpdates })
-  ]);
+    ] }
+  ];
+  const viewMenu = snow?.viewMenu?.();
+  if (viewMenu) template.push(viewMenu);
+  template.push(helpMenu(window, undefined, { checkUpdates }));
+  const menu = Menu.buildFromTemplate(template);
+  snow?.bindMenu?.(window, menu);
   const refresh = () => {
     if (window.isDestroyed() || contents.isDestroyed()) return;
     menu.getMenuItemById('back').enabled = ready() && historyTarget(contents, -1);
     menu.getMenuItemById('forward').enabled = ready() && historyTarget(contents, 1);
+    menu.getMenuItemById('reload').enabled = ready() && canReload(contents);
     menu.getMenuItemById('home').enabled = ready();
     menu.getMenuItemById('ceri-pedago').enabled = Boolean(openSsh) && canVisitUniversity();
     for (const { id } of UNIVERSITY_LINKS) menu.getMenuItemById(id).enabled = canVisitUniversity();
@@ -74,4 +89,4 @@ function installNavigation({ window, Menu, ready, downloads, universityWindow = 
   bindings.set(window, binding);
   return binding;
 }
-module.exports = { UNIVERSITY_LINKS, installNavigation, historyTarget, navigationFor: window => bindings.get(window) };
+module.exports = { UNIVERSITY_LINKS, installNavigation, historyTarget, canReload, navigationFor: window => bindings.get(window) };

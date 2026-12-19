@@ -49,12 +49,17 @@ async function run({ session, protectedWindow, CasPrefill, directory }) {
   const browserSession = session.fromPartition(`features-${Date.now()}`, { cache: false });
   protectRequests(browserSession);
   const payload = pdfFixture();
-  let slowStream, popupPosts = 0, externalRequests = 0;
+  let slowStream, popupPosts = 0, externalRequests = 0, reloadHits = 0;
   browserSession.protocol.handle('https', async request => {
     const embedded = embeddedFixture(request);
     if (embedded) return embedded;
     const url = new URL(request.url);
     if (url.hostname === 'example.org') ++externalRequests;
+    if (url.pathname === '/reload-check') {
+      ++reloadHits;
+      return new Response(`<!doctype html><meta charset="utf-8"><title>Reload ${reloadHits}</title><p>Hit ${reloadHits}</p>`,
+        { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    }
     if (url.pathname === '/external-redirect') return Response.redirect('https://example.org/redirected');
     if (['/inline.pdf', '/inline-auto.pdf', '/inline-post.pdf'].includes(url.pathname)) {
       if (url.pathname === '/inline-post.pdf' && (request.method !== 'POST' || await request.text() !== 'fixture=local-only'))
@@ -118,6 +123,19 @@ async function run({ session, protectedWindow, CasPrefill, directory }) {
     await until(() => window.webContents.getURL() === one && !window.webContents.isLoading()); ++checks;
     navigation.menu.getMenuItemById('forward').click();
     await until(() => window.webContents.getURL() === two && !window.webContents.isLoading()); ++checks;
+    const reloadUrl = 'https://www.appigs.univ-avignon.fr/reload-check';
+    await window.loadURL(reloadUrl);
+    if (reloadHits !== 1 || !navigation.menu.getMenuItemById('reload')?.enabled)
+      throw new Error('Reload menu item missing or disabled on allowed page');
+    navigation.menu.getMenuItemById('reload').click();
+    await until(() => reloadHits === 2 && !window.webContents.isLoading()); ++checks;
+    vpnReady = false; navigation.refresh();
+    if (navigation.menu.getMenuItemById('reload').enabled)
+      throw new Error('Reload menu item enabled without VPN');
+    navigation.menu.getMenuItemById('reload').click();
+    await pause(100);
+    if (reloadHits !== 2) throw new Error('Reload navigated without VPN'); ++checks;
+    vpnReady = true; navigation.refresh();
     navigation.menu.getMenuItemById('home').click();
     await until(() => window.webContents.getURL() === START_URL && !window.webContents.isLoading()); ++checks;
     // Keep expected addresses independent of the menu implementation.

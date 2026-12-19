@@ -13,7 +13,7 @@ $devCmd = Join-Path $vsRoot 'Common7\Tools\VsDevCmd.bat'
 $lines = @('@echo off', ('call "' + $devCmd + '" -arch=x64 -host_arch=x64 >nul'),
     'if errorlevel 1 exit /b %errorlevel%', 'rc.exe /nologo /fo launcher.res launcher.rc',
     'if errorlevel 1 exit /b %errorlevel%',
-    ('cl.exe /nologo /MT /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /O2 /guard:cf /sdl "' + $source + '" launcher.res /Fe:MyNEIGE.exe /link /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /MANIFESTUAC:"level=''asInvoker'' uiAccess=''false''" shell32.lib user32.lib ole32.lib'),
+    ('cl.exe /nologo /MT /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /O2 /guard:cf /sdl "' + $source + '" launcher.res /Fe:MyNEIGE.exe /link /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /MANIFESTUAC:"level=''asInvoker'' uiAccess=''false''" shell32.lib user32.lib ole32.lib bcrypt.lib'),
     'exit /b %errorlevel%')
 $batch = Join-Path $out 'compile.cmd'
 [IO.File]::WriteAllLines($batch, $lines, [Text.UTF8Encoding]::new($false))

@@ -6,9 +6,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MyNEIGE · Version Alpha</title>
   <link rel="stylesheet" href="style.css">
+  <script src="snow.js" defer></script>
   <script src="form.js" defer></script>
 </head>
 <body class="login-page">
+  <canvas id="snow-canvas" class="snow-canvas" aria-hidden="true" hidden></canvas>
   <section id="session-ended" class="session-panel ended-panel" hidden aria-labelledby="ended-title">
     <p class="label">MyNEIGE</p>
     <h1 id="ended-title">Votre session a expiré</h1>
@@ -32,6 +34,10 @@
           <img class="brand-logo" src="../../assets/Logo MyNEIGE@2x.png" alt="" width="30" height="30">
           <span class="label">MyNEIGE</span>
           <span class="alpha-badge">Alpha</span>
+          <button id="snow-toggle" class="snow-toggle" type="button" aria-pressed="true" hidden>
+            <span class="snow-toggle-icon" aria-hidden="true">❄</span>
+            <span class="snow-toggle-label">Neige</span>
+          </button>
         </div>
         <h1 id="login-title" class="card-title">Connexion</h1>
       </header>

@@ -1,7 +1,34 @@
 #include "browser.hpp"
 #include "session.hpp"
 #include "startup.hpp"
+#include <shlobj.h>
 namespace neige {
+static std::string detectInstallMode(const std::filesystem::path &root) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(root / L"distribution.json", ec) || ec)
+        return "dev";
+    const auto uninstaller = root / L"Uninstall.exe";
+    const DWORD uninstAttrs = GetFileAttributesW(uninstaller.c_str());
+    if (uninstAttrs == INVALID_FILE_ATTRIBUTES ||
+        (uninstAttrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return "portable";
+    PWSTR programFiles = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &programFiles)) || !programFiles)
+        return "portable";
+    const auto expected = (std::filesystem::path(programFiles) / L"MyNEIGE").lexically_normal();
+    CoTaskMemFree(programFiles);
+    const auto actual = root.lexically_normal();
+    auto stripTrailingSlash = [](std::wstring value) {
+        while (value.size() > 3 && (value.back() == L'\\' || value.back() == L'/'))
+            value.pop_back();
+        return value;
+    };
+    const auto actualStr = stripTrailingSlash(actual.wstring());
+    const auto expectedStr = stripTrailingSlash(expected.wstring());
+    if (CompareStringOrdinal(actualStr.c_str(), -1, expectedStr.c_str(), -1, TRUE) == CSTR_EQUAL)
+        return "installed";
+    return "portable";
+}
 static void copyReadOnlyTree(const std::filesystem::path &source, const std::filesystem::path &destination) {
     const DWORD attributes = GetFileAttributesW(source.c_str());
     require(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT),
@@ -18,6 +45,7 @@ static void copyReadOnlyTree(const std::filesystem::path &source, const std::fil
 }
 void BrowserPilot::prepare(const Staging &staging, const std::filesystem::path &projectRoot) {
     auto root = std::filesystem::absolute(projectRoot);
+    installMode = detectInstallMode(root);
     auto runtime = root / L"resources/runtime";
     if (!std::filesystem::is_directory(runtime))
         runtime = root / L"node_modules/electron/dist";
@@ -205,7 +233,8 @@ void BrowserPilot::launch(Firewall &firewall, bool selfTest) {
     }
     ULONG peer = 0;
     require(GetNamedPipeClientProcessId(channel.h, &peer) && peer == child.pid, "Browser IPC client PID mismatch");
-    send("BOOT " + std::to_string(port4) + " " + std::to_string(port6) + " " + (selfTest ? "test" : "live") + "\n");
+    send("BOOT " + std::to_string(port4) + " " + std::to_string(port6) + " " + (selfTest ? "test" : "live") + " " +
+         installMode + "\n");
     auto result = wait(30000);
     require(result == "UI_NETWORK_BLOCKED", "Browser direct-network quarantine self-test failed");
     // Un seul select() simultane sur IPv4/IPv6 (les datagrammes locaux arrivent en < 1 ms s'ils passent).

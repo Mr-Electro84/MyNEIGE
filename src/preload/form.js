@@ -15,6 +15,12 @@ contextBridge.exposeInMainWorld('myneige', Object.freeze({
     if (typeof callback === 'function') ipcRenderer.on('myneige:vault-state', (_event, value) => callback(value));
   },
   disconnect: () => ipcRenderer.send('myneige:disconnect'),
+  requestSnowState: () => ipcRenderer.send('myneige:snow-form-ready'),
+  snowStatus: () => ipcRenderer.invoke('myneige:snow-status'),
+  setSnowEnabled: enabled => ipcRenderer.invoke('myneige:snow-toggle', enabled),
+  onSnowState: callback => {
+    if (typeof callback === 'function') ipcRenderer.on('myneige:snow-state', (_event, value) => callback(value));
+  },
   onState: callback => {
     if (typeof callback !== 'function') return;
     ipcRenderer.on('myneige:state', (_event, state) => callback(state));

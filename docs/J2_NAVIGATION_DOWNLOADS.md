@@ -10,6 +10,7 @@ Chaque fenêtre universitaire dispose d’un menu natif Windows :
 | --- | --- | --- |
 | Navigation → Précédent | Alt + gauche | Revient à une entrée admise de l’historique de cette fenêtre. |
 | Navigation → Suivant | Alt + droite | Avance dans cet historique. |
+| Navigation → Rafraîchir | F5 | Recharge la page universitaire affichée dans cette fenêtre. |
 | Navigation → Accueil APPIGS | Alt + début | Ouvre l’adresse APPIGS initiale dans la même session. |
 | Université → ENT | — | Ouvre `https://ent.univ-avignon.fr/` dans la fenêtre principale. |
 | Université → Annuaire (VPN) | — | Ouvre `https://annuaire.univ-avignon.fr/` dans la fenêtre principale. |
@@ -19,8 +20,9 @@ Chaque fenêtre universitaire dispose d’un menu natif Windows :
 | Université → Mail | — | Ouvre `https://partage.univ-avignon.fr/` dans la fenêtre principale. |
 | Université → Nextcloud | — | Ouvre `https://cloud.univ-avignon.fr/` dans la fenêtre principale. |
 | Fichiers → Téléchargements | Ctrl + J | Ouvre la fenêtre de suivi, d’ouverture et de localisation des fichiers, avec annulation des transferts en cours. |
+| Affichage → Animation de neige | — | Uniquement en décembre : active ou désactive l’animation de neige sur la page de connexion et sur APPIGS. |
 
-Précédent/suivant sont désactivés lorsqu’aucune entrée correspondante n’est disponible ou admise. Les contrôles de domaines et le proxy restent ceux de la session. L’accueil conserve les cookies de la session. Le préremplissage CAS reste à usage unique : revenir à une page de connexion ne redélivre pas les identifiants.
+Précédent/suivant sont désactivés lorsqu’aucune entrée correspondante n’est disponible ou admise ; Rafraîchir est actif uniquement sur une page universitaire admise (y compris après une erreur réseau transitoire) lorsque le VPN est prêt. Les contrôles de domaines et le proxy restent ceux de la session. L’accueil conserve les cookies de la session. Le préremplissage CAS reste à usage unique : revenir à une page de connexion ne redélivre pas les identifiants.
 
 Le menu Université conserve la fenêtre initialement ouverte sur APPIGS, son historique et sa session ; depuis un pop-up, il cible aussi cette fenêtre principale, sans remplacer le contenu du pop-up. Ses commandes sont désactivées si le VPN n’est pas prêt ou si la fenêtre principale est fermée, et leur exécution revérifie ces conditions. Les services universitaires restent sous tunnel, à l'exception explicite de Mail/PARTAGE ; RENATER et les ressources externes YouTube/H5P autorisées utilisent la connexion habituelle. Le routage et ses limites sont décrits dans [les autorisations de contenus intégrés](EMBEDDED_CONTENT.md). Une session conservée ne garantit pas une authentification automatique sur chaque service ; les redirections CAS et l’accès réel restent à qualifier.
 
@@ -73,6 +75,12 @@ Les réponses `application/pdf` proposées en consultation (`Content-Disposition
 Le lecteur nécessite des ressources locales que le filtrage HTTPS/WSS universitaire bloquait : l'extension intégrée `mhjfbmdgcfjbbpaeojofohoefgiehjai` et certaines ressources `chrome://resources`. Le module `src/main/pdf-policy.js` autorise uniquement sa page initiale en sous-fenêtre d'un document universitaire, une liste exacte de scripts/styles provenant du lecteur, et la navigation de son propre sous-cadre vers un flux PDF à identifiant UUID. Les ressources exigent le contexte de frame et l'origine initiatrice du lecteur ; les informations absentes ou les frames détruites sont refusées.
 
 Ces exceptions ne modifient pas `allowedURL`, les domaines réseau, le proxy, WFP, le sandbox, l'isolation du contexte ou l'accès Node. Elles ne permettent pas les navigations principales vers les pages internes, les autres extensions ou les destinations externes. Les ressources internes ne sont pas journalisées comme des domaines réseau. La liste correspond à Electron 45.0.0 ; toute évolution du lecteur doit être validée par les tests de consultation avant d'élargir cette liste.
+
+## Animation de neige (décembre)
+
+Durant le mois de décembre uniquement, MyNEIGE propose une animation de neige discrète sur la page de connexion et sur les pages HTML d’APPIGS (`www.appigs.univ-avignon.fr` / `appigs.univ-avignon.fr`, historiquement nommé NEIGE). Elle est activée par défaut en décembre et n’apparaît pas sur les autres services universitaires, sur les PDF consultés dans le navigateur, ni en dehors du mois de décembre.
+
+L’utilisateur peut la désactiver ou la réactiver à tout moment depuis le bouton **Neige** de la page de connexion ou depuis le menu **Affichage → Animation de neige** (fenêtre de connexion et mini-navigateur). Le choix est synchronisé immédiatement entre toutes les fenêtres ouvertes et mémorisé localement dans `snow-preferences.json` (effacé par la réinitialisation des données locales). Le rendu s’effectue en local sans aucune requête réseau, sans exposition d’API au site, et se met en pause automatiquement lorsque la fenêtre est masquée ou lorsque la session est expirée/interrompue.
 
 ## Avertissement de connexion
 

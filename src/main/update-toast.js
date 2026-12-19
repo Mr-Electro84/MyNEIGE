@@ -16,15 +16,15 @@ function createUpdateToast({ BrowserWindow, ipcMain, localSession, screen, dialo
     let result;
     if (choice === 'website') {
       // URL fixe dans le processus principal, jamais fournie par le renderer.
-      try { await openExternal(SITE); result = { ok: true }; }
+      try { await openExternal(SITE); result = { ok: true, closeToast: true }; }
       catch { result = { ok: false }; }
     } else result = await action(choice);
     if (stopped || !toast || toast.isDestroyed()) return result;
-    if (result.ok) {
+    if (result?.ok) {
       // La seule alerte est celle demandée après le refus définitif.
       if (result.remind) await dialog.showMessageBox(toast, { type: 'info', title: 'Mises à jour MyNEIGE',
-        message: `N'oubliez pas à l'avenir de mettre à jour depuis le site de MyNEIGE (${SITE})`, buttons: ['OK'] });
-      toast?.destroy(); toast = undefined;
+        message: `N'oubliez pas à l'avenir de mettre à jour depuis les releases GitHub de MyNEIGE (${SITE})`, buttons: ['OK'] });
+      if (result.closeToast !== false) { toast?.destroy(); toast = undefined; }
     }
     return result;
   };
@@ -42,7 +42,7 @@ function createUpdateToast({ BrowserWindow, ipcMain, localSession, screen, dialo
     }
     const focused = BrowserWindow.getFocusedWindow();
     const { workArea } = focused ? screen.getDisplayMatching(focused.getBounds()) : screen.getPrimaryDisplay();
-    const width = Math.min(420, workArea.width), height = Math.min(215, workArea.height);
+    const width = Math.min(420, workArea.width), height = Math.min(248, workArea.height);
     const margin = 14;
     const window = toast = new BrowserWindow({ title: 'MyNEIGE · Mise à jour', icon: APP_ICON,
       width, height,
@@ -65,7 +65,12 @@ function createUpdateToast({ BrowserWindow, ipcMain, localSession, screen, dialo
     } catch { if (!window.isDestroyed()) window.destroy(); }
   }
   return {
-    notify: candidate => display({ status: 'available', version: candidate.version }),
+    update: value => display(value),
+    notify: candidate => display(candidate?.status ? candidate : {
+      status: 'available',
+      version: candidate.version,
+      mode: candidate.mode || 'external'
+    }),
     status: status => display({ status }),
     dispose() {
       stopped = true; ipcMain.removeHandler('myneige:update-action');

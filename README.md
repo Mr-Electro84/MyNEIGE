@@ -4,7 +4,7 @@ MyNEIGE rassemble les services de l’Université d’Avignon dans une applicati
 
 L’application démarre le VPN universitaire et facilite la connexion aux services depuis une même fenêtre. Vos autres applications continuent d’utiliser leur connexion Internet habituelle.
 
-**Version actuelle : 1.1.1-alpha.1 · Révision 4 · Windows 11 x64, ARM64 via émulation x64 (expérimental) · Licence Apache 2.0**
+**Version actuelle : 1.1.1-alpha.1 · Révision 4 · Windows 10 22H2 / Windows 11 x64, Windows 11 ARM64 via émulation x64 (expérimental) · Licence Apache 2.0**
 
 ## Ce que propose MyNEIGE
 
@@ -13,10 +13,10 @@ L’application démarre le VPN universitaire et facilite la connexion aux servi
 - **Windows Hello, si vous le souhaitez** : enregistrez vos identifiants, chiffrés localement par Windows, puis réutilisez-les après vérification par Windows Hello. La saisie manuelle reste disponible et l’enregistrement peut être supprimé à tout moment.
 - **Un terminal pour le serveur pédagogique** : **CERI → Serveur pédagogique…** ouvre une fenêtre SSH séparée vers `pedago.univ-avignon.fr`, via le VPN. Les identifiants enregistrés sont déverrouillés avec Windows Hello ; sinon, un dialogue propose leur saisie. L’empreinte du serveur doit être vérifiée à la première connexion. Voir le [guide du terminal SSH](docs/SSH_PEDAGO.md), notamment la recette VPN restant à effectuer.
 - **Les outils du terminal** : copier-coller avec confirmation multiligne, recherche d’occurrences, export du contenu conservé en `.txt` UTF-8, zoom et effacement local. Les commandes sont disponibles dans la barre d’outils et au clic droit ; l’export conserve au maximum l’historique encore présent dans la fenêtre.
-- **Une navigation pratique** : précédent, suivant, retour à APPIGS, consultation des PDF et téléchargements avec choix de destination. La fenêtre **Fichiers → Téléchargements** (`Ctrl+J`) affiche le nom, le poids, la date et la progression, avec ouverture du fichier, localisation dans son dossier et annulation des transferts en cours.
+- **Une navigation pratique** : précédent, suivant, rafraîchir (`F5`), retour à APPIGS, consultation des PDF et téléchargements avec choix de destination. La fenêtre **Fichiers → Téléchargements** (`Ctrl+J`) affiche le nom, le poids, la date et la progression, avec ouverture du fichier, localisation dans son dossier et annulation des transferts en cours.
 - **Les liens externes dans votre navigateur** : les liens HTTP/HTTPS vers les domaines hors de la liste de navigation MyNEIGE s’ouvrent dans votre navigateur par défaut, avec sa connexion et sa session habituelles.
 - **Les contenus de cours intégrés** : prise en charge des lecteurs YouTube autorisés, y compris dans les activités H5P.
-- **La vérification des mises à jour est à venir** : **Aide → Vérifier les mises à jour** affiche une annonce avec un bouton **Voir le site web**, pour consulter les versions proposées sur le site MyNEIGE. L’installation reste manuelle ; le nouvel installateur désinstalle d’abord la version précédente. Voir le [fonctionnement des mises à jour](docs/UPDATES.md).
+- **Mises à jour depuis GitHub Releases** : une fois la session ouverte, MyNEIGE vérifie automatiquement (et sur demande via **Aide → Vérifier les mises à jour**) le manifeste `update.json` sur GitHub. Sur une installation NSIS, l’installateur est téléchargé dans MyNEIGE avec suivi de progression, vérifié par empreinte **SHA-256**, puis proposé avec **Fermer et installer** (le lanceur natif libère les verrous puis ouvre l’installateur qui remplace la version précédente). En mode ZIP portable, le bouton ouvre la page [GitHub Releases](https://github.com/Mr-Electro84/MyNEIGE/releases) dans votre navigateur par défaut. Voir le [fonctionnement des mises à jour](docs/UPDATES.md).
 
 ### Comment fonctionne le VPN ?
 
@@ -26,7 +26,7 @@ MyNEIGE préserve le routage et le DNS des autres applications, sans modifier le
 
 ## Utiliser l’application
 
-Il vous faut **Windows 11 x64 ou ARM64** (émulation x64, prise en charge expérimentale), une connexion Internet, un compte universitaire disposant des droits d’accès nécessaires et la possibilité d’accepter une demande de droits administrateur Windows (UAC). Sur ARM64, OpenVPN Community et TAP doivent être ARM64 ; MyNEIGE sélectionne le paquet adapté au système. Voir les [conditions et la recette ARM64](docs/WINDOWS_ARM64.md).
+Il vous faut **Windows 10 22H2 (build 19045) ou Windows 11 en x64**, ou **Windows 11 ARM64** (émulation x64, prise en charge expérimentale), une connexion Internet, un compte universitaire disposant des droits d’accès nécessaires et la possibilité d’accepter une demande de droits administrateur Windows (UAC). Sur ARM64, Windows 11 est obligatoire (Windows 10 ARM64 n’émule pas x64) et OpenVPN Community / TAP doivent être ARM64 ; MyNEIGE sélectionne le paquet adapté au système. Voir les [conditions et la recette ARM64](docs/WINDOWS_ARM64.md). La prise en charge de Windows 10 22H2 x64 est préparée dans les sources actuelles, mais sa recette réelle reste à effectuer ; les paquets déjà construits n’intègrent pas encore cette adaptation.
 
 Si vous disposez d’un paquet MyNEIGE fourni par le développeur :
 
@@ -57,7 +57,7 @@ Cette procédure lance la **version de développement** sur votre ordinateur.
 
 ### Prérequis
 
-- Windows 11 x64 ou ARM64 avec émulation x64, et Windows PowerShell 5.1, fourni avec Windows. Le poste de compilation de référence reste x64.
+- Windows 10 22H2 / Windows 11 x64, ou Windows 11 ARM64 avec émulation x64, et Windows PowerShell 5.1, fourni avec Windows. Le poste de compilation de référence reste x64.
 - Git, pour cloner le dépôt, ou une copie complète des sources.
 - Node.js et npm, pour installer les dépendances et lancer les scripts du projet.
 - Visual Studio 2022 ou ses Build Tools, avec les **outils C++ MSVC x64/x86** et le **SDK Windows 10/11**, pour compiler le composant natif.

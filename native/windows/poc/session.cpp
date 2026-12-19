@@ -1,10 +1,10 @@
 #include "session.hpp"
 #include "browser.hpp"
 #include "resilience.hpp"
+#include "tls-probe.hpp"
 #include <exception>
 #include <optional>
 #include <thread>
-#include <winhttp.h>
 
 namespace neige {
 static std::atomic<bool> cancelled = false;
@@ -294,71 +294,6 @@ struct Management {
         throw std::runtime_error("OpenVPN management did not reach a command boundary");
     }
 };
-struct Internet {
-    HINTERNET h = nullptr;
-    explicit Internet(HINTERNET value) : h(value) {
-        require(h != nullptr, "WinHTTP handle creation failed");
-    }
-    ~Internet() {
-        if (h)
-            WinHttpCloseHandle(h);
-    }
-};
-static DWORD httpsHead(uint16_t port, const std::string &token,
-                       const wchar_t *host = L"www.appigs.univ-avignon.fr", const wchar_t *path = L"/extranet/etu_suivi.html") {
-    require(std::wstring(host) == L"www.appigs.univ-avignon.fr" || publicServiceHost(utf8(host)), "Probe host is not permitted");
-    auto proxy = L"127.0.0.1:" + std::to_wstring(port);
-    Internet session(
-        WinHttpOpen(L"MyNEIGE-PoC/1", WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0));
-    require(WinHttpSetTimeouts(session.h, 5000, 5000, 10000, 10000) != 0, "Cannot set HTTPS timeouts");
-    BOOL enabled = TRUE;
-    require(WinHttpSetOption(session.h, WINHTTP_OPTION_DISABLE_GLOBAL_POOLING, &enabled, sizeof(enabled)) != 0,
-            "Cannot disable cross-session connection pooling");
-    require(WinHttpSetOption(session.h, WINHTTP_OPTION_SERVER_CERT_CHAIN_BUILD_CACHE_ONLY, &enabled, sizeof(enabled)) !=
-                0,
-            "Windows WinHTTP cache-only certificate support required; refusing possible out-of-tunnel certificate "
-            "downloads");
-    DWORD tls = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
-    require(WinHttpSetOption(session.h, WINHTTP_OPTION_SECURE_PROTOCOLS, &tls, sizeof(tls)) != 0,
-            "Cannot enforce TLS 1.2/1.3");
-    Internet connection(WinHttpConnect(session.h, host, INTERNET_DEFAULT_HTTPS_PORT, 0));
-    Internet request(WinHttpOpenRequest(connection.h, L"HEAD", path, nullptr, WINHTTP_NO_REFERER,
-                                        WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
-    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    require(WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)) != 0,
-            "Cannot disable automatic redirects");
-    DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
-    require(WinHttpSetOption(request.h, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon, sizeof(logon)) != 0,
-            "Cannot disable implicit Windows logon");
-    // WinHTTP alone owns this proxy credential; it is never sent as origin authentication.
-    auto password = wide(token);
-    struct WipeWide {
-        std::wstring &value;
-        ~WipeWide() {
-            if (!value.empty())
-                SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t));
-        }
-    } wipePassword{password};
-    require(WinHttpSetCredentials(request.h, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC, L"myneige",
-                                  password.c_str(), nullptr) != 0,
-            "Cannot set proxy credentials");
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-            !WinHttpReceiveResponse(request.h, nullptr))
-            throw std::runtime_error("HTTPS request failed (WinHTTP " + std::to_string(GetLastError()) +
-                                     "); no direct fallback");
-        DWORD status = 0, size = sizeof(status);
-        require(WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) != 0,
-                "Cannot read HTTP status");
-        if (status != 407)
-            return status;
-        require(WinHttpSetCredentials(request.h, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC, L"myneige",
-                                      password.c_str(), nullptr) != 0,
-                "Cannot answer proxy challenge");
-    }
-    throw std::runtime_error("Proxy authentication failed");
-}
 static void rejectUnauthenticated(uint16_t port) {
     Socket client(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     require(client.s != INVALID_SOCKET, "Cannot create unauthorized-client probe");
@@ -409,13 +344,8 @@ int inspect(const Options &options) {
         validateOpenVpn(options.openvpn);
         std::cout << "OPENVPN_SIGNATURE=verified\n";
     }
-    Internet http(WinHttpOpen(L"MyNEIGE-PoC-preflight", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0));
-    BOOL cacheOnly = TRUE;
-    require(
-        WinHttpSetOption(http.h, WINHTTP_OPTION_SERVER_CERT_CHAIN_BUILD_CACHE_ONLY, &cacheOnly, sizeof(cacheOnly)) != 0,
-        "WinHTTP cache-only certificate support unavailable on this Windows build");
-    std::cout << "WINHTTP_CERTIFICATE_CACHE_ONLY=supported\n";
+    verifyTlsProbeSupport();
+    std::cout << "TLS_CERTIFICATE_CACHE_ONLY=supported\n";
     auto network = NetworkSnapshot::capture();
     std::cout << "BASELINE routes=" << network.routes.size() << " active_interfaces=" << network.interfaces.size()
               << "\n";

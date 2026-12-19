@@ -27,7 +27,7 @@ VIAddVersionKey /LANG=1036 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1036 "LegalCopyright" "Matra DevProd - Apache-2.0"
 
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "MyNEIGE Alpha pour Windows 11 x64 et ARM64 (émulation x64).$\r$\n$\r$\nLe programme inclut Electron, sans profil VPN. Importez votre propre profil universitaire au premier lancement. OpenVPN Community/TAP adapté à votre système sera vérifié et pourra être installé séparément avec votre accord.$\r$\n$\r$\nFermez MyNEIGE avant une installation, mise à jour ou désinstallation."
+!define MUI_WELCOMEPAGE_TEXT "MyNEIGE Alpha pour Windows 10 22H2 / Windows 11 x64 et Windows 11 ARM64 (émulation x64).$\r$\n$\r$\nLe programme inclut Electron, sans profil VPN. Importez votre propre profil universitaire au premier lancement. OpenVPN Community/TAP adapté à votre système sera vérifié et pourra être installé séparément avec votre accord.$\r$\n$\r$\nFermez MyNEIGE avant une installation, mise à jour ou désinstallation."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${PAYLOAD}\LICENSE"
 !insertmacro MUI_PAGE_INSTFILES
@@ -68,14 +68,21 @@ Var UpgradeMutex
 !macroend
 
 Function .onInit
-  ${IfNot} ${IsNativeAMD64}
-  ${AndIfNot} ${IsNativeARM64}
-    MessageBox MB_OK|MB_ICONSTOP "Cette Alpha nécessite Windows 11 x64 ou ARM64 (émulation x64)." /SD IDOK
-    SetErrorLevel 2
-    Quit
-  ${EndIf}
-  ${IfNot} ${AtLeastWin11}
-    MessageBox MB_OK|MB_ICONSTOP "Cette Alpha nécessite Windows 11." /SD IDOK
+  ${If} ${IsNativeAMD64}
+    ${IfNot} ${AtLeastWin10}
+    ${OrIfNot} ${AtLeastBuild} 19045
+      MessageBox MB_OK|MB_ICONSTOP "Cette Alpha nécessite Windows 10 22H2 (build 19045) ou Windows 11." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${ElseIf} ${IsNativeARM64}
+    ${IfNot} ${AtLeastWin11}
+      MessageBox MB_OK|MB_ICONSTOP "L'exécution x64 sous émulation sur ARM64 nécessite Windows 11." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${Else}
+    MessageBox MB_OK|MB_ICONSTOP "Cette Alpha nécessite Windows 10 22H2 / Windows 11 x64, ou Windows 11 ARM64 (émulation x64)." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}

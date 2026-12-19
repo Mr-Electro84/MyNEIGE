@@ -40,6 +40,7 @@ const profileDelete = document.getElementById('profile-delete');
 const alphaInfo = document.getElementById('alpha-info');
 const alphaDialog = document.getElementById('alpha-dialog');
 const alphaClose = document.getElementById('alpha-close');
+const snowToggle = document.getElementById('snow-toggle');
 
 let currentState = 'INIT';
 let authReady = false;
@@ -53,6 +54,7 @@ let profileData = { available: false, present: false, ready: false, busy: false,
 let vault = { available: false, saved: false, hello: false };
 let vaultNotice = '';
 let vaultNoticeKind = 'info';
+let snowState = { available: false, enabled: false };
 
 const profileMessages = {
   READY: 'Profil personnel prêt',
@@ -249,11 +251,41 @@ async function runForget() {
   finally { busy = false; render(); }
 }
 
+function renderSnow() {
+  const available = Boolean(snowState.available);
+  const enabled = available && Boolean(snowState.enabled);
+  if (snowToggle) {
+    snowToggle.hidden = !available;
+    snowToggle.setAttribute('aria-pressed', String(enabled));
+    snowToggle.title = enabled ? 'Désactiver l’animation de neige' : 'Activer l’animation de neige';
+    snowToggle.setAttribute('aria-label', enabled
+      ? 'Animation de neige activée. Cliquer pour désactiver.'
+      : 'Animation de neige désactivée. Cliquer pour activer.');
+  }
+  window.myneigeSnow?.setActive(enabled && !mainEl.hidden);
+}
+
+function updateSnow(value) {
+  snowState = {
+    available: Boolean(value?.available),
+    enabled: Boolean(value?.available && value?.enabled)
+  };
+  renderSnow();
+}
+
 window.myneige.onProfileState(updateProfile);
 window.myneige.profileStatus().then(updateProfile).catch(() => updateProfile({ available: false, message: 'ERROR' }));
 
 window.myneige.onVaultState(updateVault);
 window.myneige.vaultStatus().then(updateVault).catch(() => updateVault({ available: false }));
+
+window.myneige.onSnowState?.(updateSnow);
+window.myneige.requestSnowState?.();
+
+snowToggle?.addEventListener('click', () => {
+  if (!snowState.available || typeof window.myneige.setSnowEnabled !== 'function') return;
+  void window.myneige.setSnowEnabled(!snowState.enabled).then(updateSnow).catch(() => {});
+});
 
 profileImport.addEventListener('click', runImportProfile);
 profileSetupImport.addEventListener('click', runImportProfile);
@@ -283,6 +315,7 @@ window.myneige.onState(value => {
   if (value === 'SESSION_EXPIRED') {
     if (alphaDialog.open) alphaDialog.close();
     mainEl.hidden = true;
+    renderSnow();
     document.getElementById('fatal-error').hidden = true;
     document.getElementById('session-ended').hidden = false;
     document.getElementById('ended-close').focus();
@@ -292,6 +325,7 @@ window.myneige.onState(value => {
     const code = value.slice('FATAL_ERROR:'.length);
     if (alphaDialog.open) alphaDialog.close();
     mainEl.hidden = true;
+    renderSnow();
     document.getElementById('session-ended').hidden = true;
     document.getElementById('fatal-detail').textContent = fatalErrorMessages[code] || fatalErrorMessages.INTERNAL_ERROR;
     document.getElementById('fatal-error').hidden = false;

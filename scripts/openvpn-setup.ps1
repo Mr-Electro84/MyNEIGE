@@ -200,6 +200,11 @@ function Get-VerifiedPackage {
             Write-Host 'MyNEIGE : telechargement du paquet officiel OpenVPN...'
             $partial = Join-Path $cacheDirectory ($filename + '.' + [Guid]::NewGuid().ToString('N') + '.part')
             try {
+                # Sous Windows 10, PowerShell 5.1 peut conserver SSL3/TLS 1.0 si SchUseStrongCrypto
+                # n'est pas actif ; conserver SystemDefault (0) quand le systeme negocie deja TLS 1.2+.
+                if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                }
                 # .org redirects to .net. Windows PowerShell 5.1 can throw an
                 # opaque InvalidOperationException when refusing that redirect.
                 # Use the canonical HTTPS endpoint and keep redirects forbidden.

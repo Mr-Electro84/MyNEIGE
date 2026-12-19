@@ -63,8 +63,10 @@ namespace MyNeige {
 }
 function Assert-MyneigeHost {
     param([string]$Architecture = (Get-MyneigeNativeArchitecture), [int]$WindowsBuild = [Environment]::OSVersion.Version.Build)
-    if ($Architecture -notin @('X64','Arm64') -or $WindowsBuild -lt 22000) {
-        throw 'MyNEIGE requiert Windows 11 x64 ou ARM64 (application x64 sous emulation).'
+    $supported = ($Architecture -eq 'X64' -and $WindowsBuild -ge 19045) -or
+                 ($Architecture -eq 'Arm64' -and $WindowsBuild -ge 22000)
+    if (!$supported) {
+        throw 'MyNEIGE requiert Windows 10 22H2 (build 19045) ou Windows 11 x64, ou Windows 11 ARM64 (application x64 sous emulation).'
     }
 }
 function Get-MyneigeSystemExecutable([string]$RelativePath) {

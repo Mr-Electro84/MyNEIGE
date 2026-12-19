@@ -78,7 +78,7 @@ $files = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object Full
     [ordered]@{ path = $_.FullName.Substring($payload.Length + 1).Replace('\','/'); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
 })
 $manifest = [ordered]@{ schema = 1; product = 'MyNEIGE'; version = $metadata.version; architecture = 'x64';
-    minimumWindowsBuild = 22000; electronVersion = $metadata.devDependencies.electron; signed = $false; files = $files }
+    minimumWindowsBuild = 19045; minimumArm64WindowsBuild = 22000; electronVersion = $metadata.devDependencies.electron; signed = $false; files = $files }
 [IO.File]::WriteAllText((Join-Path $payload 'distribution.json'), ($manifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
 $null = Test-DistributionPayload $payload
 # Aucun profil personnel ne doit entrer dans le contenu distribuable.
@@ -118,4 +118,21 @@ if (!$SkipInstaller) {
 }
 $hashes = @($artifacts | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_) })
 [IO.File]::WriteAllLines((Join-Path $dist ($name + '-SHA256SUMS.txt')), $hashes, [Text.UTF8Encoding]::new($false))
+$tag = 'v' + $metadata.version
+$updateManifest = [ordered]@{
+    schema = 1
+    version = $metadata.version
+    revision = $metadata.revision
+    releaseUrl = "https://github.com/Mr-Electro84/MyNEIGE/releases/tag/$tag"
+    installer = if (!$SkipInstaller) {
+        [ordered]@{
+            url = "https://github.com/Mr-Electro84/MyNEIGE/releases/download/$tag/$name-setup.exe"
+            sha256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    } else { $null }
+    portable = [ordered]@{
+        url = "https://github.com/Mr-Electro84/MyNEIGE/releases/download/$tag/$name-portable.zip"
+    }
+}
+[IO.File]::WriteAllText((Join-Path $dist ($name + '-update.json')), ($updateManifest | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
 $artifacts | Write-Output

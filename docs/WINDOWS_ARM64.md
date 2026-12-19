@@ -4,8 +4,10 @@ Le code prend en charge le lancement de MyNEIGE x64 sur Windows 11 ARM64 grâce 
 
 | Système hôte | MyNEIGE, Electron, coffre et relais | OpenVPN Community, tapctl et pilote TAP |
 | --- | --- | --- |
-| Windows 11 x64 Intel/AMD | x64 natif | AMD64 |
-| Windows 11 ARM64 | x64 sous émulation | ARM64 natif |
+| Windows 10 22H2 / Windows 11 x64 Intel/AMD | x64 natif | AMD64 |
+| Windows 11 ARM64 (build ≥ 22000) | x64 sous émulation | ARM64 natif |
+
+Windows 10 ARM64 reste refusé : l'émulation des binaires x64 n'est disponible qu'à partir de Windows 11.
 
 Il ne s'agit pas d'une distribution native ARM64. Le nom `win-x64` et le champ `architecture: x64` du manifeste décrivent toujours les exécutables MyNEIGE. Les anciennes distributions doivent être reconstruites pour intégrer ces changements ; installer OpenVPN ARM64 ne supprime pas leurs anciens blocages.
 
@@ -55,7 +57,7 @@ powershell -NoProfile -File scripts/test-windows-platform.ps1
 powershell -NoProfile -File scripts/test-openvpn-setup.ps1
 ```
 
-Le premier test ciblé exerce la détection native réelle, les décisions x64/ARM64 et le refus de Windows 10/x86, la lecture d'en-têtes PE synthétiques et malformés, le choix des références MSI et le maintien d'Electron x64. Le second simule les parcours d'installation ARM64, l'annulation, le redémarrage et l'échec du contrôle final, sans lancer de MSI. `-Arm64Package <chemin>` permet de vérifier un MSI ARM64 déjà téléchargé et son refus comme paquet AMD64. Ces simulations ne constituent pas une exécution sous émulation ARM64.
+Le premier test ciblé exerce la détection native réelle, les décisions Windows 10 22H2 / Windows 11 x64 et Windows 11 ARM64, le refus de Windows 10 < 22H2, Windows 10 ARM64 et x86, la lecture d'en-têtes PE synthétiques et malformés, le choix des références MSI et le maintien d'Electron x64. Le second simule les parcours d'installation ARM64, l'annulation, le redémarrage et l'échec du contrôle final, sans lancer de MSI. `-Arm64Package <chemin>` permet de vérifier un MSI ARM64 déjà téléchargé et son refus comme paquet AMD64. Ces simulations ne constituent pas une exécution sous émulation ARM64.
 
 Sur un poste Windows 11 ARM64, effectuer ensuite la recette :
 

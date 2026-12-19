@@ -1,6 +1,7 @@
 #include "session.hpp"
 #include "startup.hpp"
 #include "resilience.hpp"
+#include "tls-probe.hpp"
 
 namespace neige {
 int selfTest() {
@@ -89,11 +90,16 @@ int selfTest() {
                     !universityHost("127.0.0.1") && !universityHost("a..univ-avignon.fr"),
                 "University scope mismatch");
     });
-    test("API de mise à jour limitée au nom exact et au relais public", [] {
-        require(browserHost("my-neige.42web.io") && publicServiceHost("my-neige.42web.io"),
-                "Update API must use the public relay");
-        for (const auto &host : {"42web.io", "other.42web.io", "www.my-neige.42web.io",
-                                "my-neige.42web.io.evil.test", "my-neige.42web.io."})
+    test("mises à jour GitHub limitées aux noms exacts et au relais public", [] {
+        for (const auto &host : {"raw.githubusercontent.com", "github.com",
+                                 "release-assets.githubusercontent.com",
+                                 "objects.githubusercontent.com"})
+            require(browserHost(host) && publicServiceHost(host),
+                    "GitHub update hosts must use the public relay");
+        for (const auto &host : {"my-neige.42web.io", "api.github.com", "gist.github.com",
+                                 "www.github.com", "github.com.evil.test", "github.com.",
+                                 "githubusercontent.com", "evil.githubusercontent.com",
+                                 "raw.githubusercontent.com.evil.test", "raw.githubusercontent.com."})
             require(!browserHost(host), "Update host scope escaped");
     });
     test("browser scope admits RENATER and embedded learning dependencies only", [] {
@@ -479,6 +485,67 @@ int selfTest() {
         require(safeRelayDiagnostic("RELAY_ACCEPT_TRANSIENT wsa=10054"), "Transient accept diagnostic refused");
         require(!safeRelayDiagnostic("RELAY_ACCEPT_TRANSIENT wsa=9999999"), "Oversized WSA accepted");
         require(!safeRelayDiagnostic("RELAY_ACCEPT_TRANSIENT secret=abc"), "Unexpected accept field accepted");
+    });
+    test("sonde HTTPS Schannel : analyse stricte du statut HTTP et rejet hors ligne d'un certificat non approuvé", [&] {
+        require(parseHttpStatusLine("HTTP/1.1 200 OK\r\n\r\n") == 200 &&
+                    parseHttpStatusLine("HTTP/1.0 302 Found\r\n") == 302 &&
+                    parseHttpStatusLine("HTTP/1.1 404\r\n") == 404 &&
+                    parseHttpStatusLine("HTTP/1.1 502 Bad Gateway\r\n") == 502,
+                "Valid HTTP status line rejected");
+        for (const auto *bad : {"", "HTTP/2 200\r\n", "HTTP/1.1 99 Low\r\n", "HTTP/1.1 600 High\r\n",
+                                "HTTP/1.1 2000 Bad\r\n", "HTTP/1.1 200 OK\n", "HTTP/1.1 200 \x01" "Bad\r\n"})
+            rejects([&] { (void)parseHttpStatusLine(bad); });
+        rejects([] { verifyServerCertificateCacheOnly(nullptr, L"www.appigs.univ-avignon.fr"); });
+        // Décoder le certificat synthétique de test et vérifier qu'il est rejeté en mode cache-only.
+        const auto certBegin = base.find("-----BEGIN CERTIFICATE-----");
+        const auto certEnd = base.find("-----END CERTIFICATE-----");
+        require(certBegin != std::string::npos && certEnd != std::string::npos, "Synthetic cert missing");
+        const std::string pem = base.substr(certBegin, certEnd - certBegin + 25);
+        DWORD derLength = 0;
+        require(CryptStringToBinaryA(pem.c_str(), static_cast<DWORD>(pem.size()), CRYPT_STRING_BASE64HEADER, nullptr,
+                                     &derLength, nullptr, nullptr) != 0 && derLength > 0,
+                "Cannot size synthetic DER cert");
+        Bytes der(derLength);
+        require(CryptStringToBinaryA(pem.c_str(), static_cast<DWORD>(pem.size()), CRYPT_STRING_BASE64HEADER, der.data(),
+                                     &derLength, nullptr, nullptr) != 0,
+                "Cannot decode synthetic DER cert");
+        PCCERT_CONTEXT cert = CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), derLength);
+        require(cert != nullptr, "Cannot construct synthetic cert context");
+        struct FreeCert {
+            PCCERT_CONTEXT p;
+            ~FreeCert() { CertFreeCertificateContext(p); }
+        } freeCert{cert};
+        rejects([&] { verifyServerCertificateCacheOnly(cert, L"www.appigs.univ-avignon.fr"); });
+        rejects([&] { verifyServerCertificateCacheOnly(cert, L""); });
+    });
+    test("sonde HTTPS Schannel : filtrage d'hôte, authentification CONNECT et échec fermé sur rejet proxy", [&] {
+        rejects([] { (void)httpsHead(1, "token", L"evil.test", L"/"); });
+        rejects([] { (void)httpsHead(1, "token", L"cas.univ-avignon.fr", L"/"); });
+        rejects([] { (void)httpsHead(1, "token", L"www.appigs.univ-avignon.fr", L"relative"); });
+        rejects([] { (void)httpsHead(1, "token", L"www.appigs.univ-avignon.fr", L"/bad path"); });
+        rejects([] { (void)httpsHead(1, "token", L"www.appigs.univ-avignon.fr", L"/a\r\nb"); });
+        uint16_t port = 0;
+        auto listener = loopbackListener(port);
+        std::string observedHeader;
+        std::thread server([&] {
+            if (!readable(listener.s, 5000))
+                return;
+            Socket client(accept(listener.s, nullptr, nullptr));
+            if (client.s == INVALID_SOCKET)
+                return;
+            socketTimeout(client.s, 3000);
+            try {
+                observedHeader = readHeader(client.s);
+                sendText(client.s, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            } catch (...) {
+            }
+        });
+        rejects([&] { (void)httpsHead(port, "fixture-token", L"www.appigs.univ-avignon.fr", L"/extranet/etu_suivi.html"); });
+        server.join();
+        const auto parsed = parseConnect(observedHeader);
+        require(parsed.host == "www.appigs.univ-avignon.fr" && parsed.port == 443 &&
+                    parsed.authorization == "Basic " + basic64("myneige:fixture-token"),
+                "Unexpected CONNECT request from Schannel HTTPS probe");
     });
     std::cout << passed << " protocol tests passed. No VPN, WFP or routing changes performed.\n";
     return 0;
